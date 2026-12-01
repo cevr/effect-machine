@@ -1364,9 +1364,14 @@ export const createActor = Effect.fn("effect-machine.actor.spawn")(function* <
       }
     }
   });
-  // oxlint-disable-next-line effect/noPerCallCacheConstruction -- Actor allocation owns one startup result for this actor.
-  const start = yield* Effect.cached(
-    startupLock
+  // The first start's exit, interruption included, answers every later start. Effect.cached
+  // drops an interrupted run since effect 4.0.1, so the actor holds the exit itself.
+  const startExit = Deferred.makeUnsafe<void>();
+  let startRequested = false;
+  const start = Effect.suspend(() => {
+    if (startRequested) return Deferred.await(startExit);
+    startRequested = true;
+    return startupLock
       .withPermit(
         Effect.gen(function* () {
           if (stopRequested) return undefined;
@@ -1380,8 +1385,9 @@ export const createActor = Effect.fn("effect-machine.actor.spawn")(function* <
           return Fiber.join(starting);
         }),
         Effect.provide(serviceContext),
-      ),
-  );
+        Effect.onExit((exit) => Deferred.done(startExit, exit)),
+      );
+  });
 
   return buildActorRefCore(cell, stop, start, serviceContext);
 });
