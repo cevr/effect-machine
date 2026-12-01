@@ -8,7 +8,7 @@
     "gate": "bun run typecheck && bun run test"
   },
   "dependencies": {
-    "effect": "4.0.0"
+    "effect": "4.1.7"
   },
   "devDependencies": {
     "@types/bun": "1.4.0",
