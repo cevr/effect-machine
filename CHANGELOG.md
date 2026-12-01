@@ -1,5 +1,11 @@
 # effect-machine
 
+## 0.32.2
+
+### Patch Changes
+
+- [#102](https://github.com/cevr/effect-machine/pull/102) [`7433024`](https://github.com/cevr/effect-machine/commit/7433024e98e239b13b3741348f875f92f532d8cc) Thanks [@cevr](https://github.com/cevr)! - Keep an interrupted first `actor.start` until the actor is stopped. A later `start` again returns the first start's interruption and does not run recovery or the startup again. `Effect.cached` drops an interrupted run since effect 4.0.1, so the actor now keeps the first start's exit itself.
+
 ## 0.32.1
 
 ### Patch Changes
