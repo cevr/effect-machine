@@ -499,10 +499,12 @@ const stateAtom = ActorAtom.make(actor);
 const countAtom = ActorAtom.select(stateAtom, (state) => state.count);
 const lifecycleAtom = ActorAtom.lifecycle(actor);
 const transitionAtom = ActorAtom.latestTransition(actor);
-const canStartAtom = ActorAtom.can(actor, E.Start);
+const labelAtom = ActorAtom.field(actor, "label"); // one field, same Atom for each call
+const canStartAtom = ActorAtom.can(actor, E.Start); // AsyncResult; Effect guards too
+const canStopAtom = ActorAtom.canSync(actor, E.Stop, { refresh, signal }); // boolean; pure guards
 ```
 
-The actor owns state. Atom writes send events. For an actor that effect-machine spawns, `make`, `lifecycle` and `latestTransition` return the same Atom for each call with one actor; they read shared source Atoms, and each source holds one actor subscription for each registry that mounts it, so render code needs no memo for `make`, `lifecycle` and `latestTransition`. `select` and `can` return a new Atom per call. Selected Atoms publish only when their selected value changes. Capability Atoms publish only when the Boolean answer changes. React uses `useAtomSuspense`. Solid uses `useAtomResource` inside Suspense. Keep exit-animation data in the next or final machine state.
+The actor owns state. Atom writes send events. For an actor that effect-machine spawns, `make`, `field`, `lifecycle`, `latestTransition`, `can` and `canSync` return the same Atom for each call with one actor and equal arguments; they read shared source Atoms, and each source holds one actor subscription for each registry that mounts it, so render code needs no memo for them. `select` returns a new Atom per call. `refresh` is an Atom the guard reads outside the actor; after an abort of `signal` the answer is `false`. Selected Atoms publish only when their selected value changes. Capability Atoms publish only when the Boolean answer changes. React uses `useAtomSuspense`. Solid uses `useAtomResource` inside Suspense. Keep exit-animation data in the next or final machine state.
 
 ## Inspection
 

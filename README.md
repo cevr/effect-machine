@@ -252,7 +252,9 @@ Use `actor.client` in a JavaScript callback or application that does not run ins
 import * as ActorAtom from "effect-machine/atom";
 
 const stateAtom = ActorAtom.make(actor);
-const countAtom = ActorAtom.select(stateAtom, (state) => state.count);
+const countAtom = ActorAtom.field(actor, "count");
+const doubleAtom = ActorAtom.select(stateAtom, (state) => state.count * 2);
+const canAddAtom = ActorAtom.canSync(actor, Event.Add); // a boolean
 ```
 
 The selected Atom stays writable. Writes send machine events. A selector publishes only when its selected value changes.

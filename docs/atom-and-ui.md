@@ -35,7 +35,7 @@ const totalAtom = ActorAtom.select(
 
 `ActorAtom.lifecycle(actor)` exposes actor startup and exit. `ActorAtom.latestTransition(actor)` exposes the last accepted edge. Both retain their terminal value.
 
-For an actor that effect-machine spawns, `make`, `lifecycle` and `latestTransition` return the same Atom for every call with one actor. A hand-built `ActorRef`, such as a test double, gets a new Atom on each call. They read three shared source Atoms: state, lifecycle and latest transition. Each source holds one actor subscription for each registry that mounts it. Call `make`, `lifecycle` and `latestTransition` during render without a memo. `can` Atoms and `Atom.withLabel` copies read the same sources and add no subscription. The actor ref holds the shared Atoms, so the cache adds no global root. A mounted Atom keeps its actor until it unmounts. `select` and `can` build a new Atom on each call; memoize them when a hook needs a stable Atom.
+For an actor that effect-machine spawns, `make`, `field`, `lifecycle`, `latestTransition`, `can` and `canSync` return the same Atom for every call with one actor and equal arguments. A hand-built `ActorRef`, such as a test double, gets a new Atom on each call. They read three shared source Atoms: state, lifecycle and latest transition. Each source holds one actor subscription for each registry that mounts it. Call them during render without a memo. `can` Atoms and `Atom.withLabel` copies read the same sources and add no subscription. The actor ref holds the shared Atoms, so the cache adds no global root. A mounted Atom keeps its actor until it unmounts. `select` builds a new Atom on each call, because a selector is a function; memoize it when a hook needs a stable Atom, or read one field with `ActorAtom.field(actor, "count")`.
 
 ## Transition capability
 
@@ -46,6 +46,19 @@ const canCheckoutAtom = ActorAtom.can(actor, Event.Checkout);
 ```
 
 The Atom evaluates the same `.when()` predicates as the actor. It supports Boolean and Effect predicates. It reevaluates after actor state and lifecycle changes, and answers `false` once the actor is final, stopped or defected. Effect predicates use the context captured by the actor. React can read it with `useAtomSuspense`. Solid can read it with `useAtomResource`.
+
+When the guards of the event are pure, use `canSync`. It holds a plain boolean, in the same render as the new state:
+
+```ts
+const canAdd = useAtomValue(ActorAtom.canSync(actor, Event.Add({ itemId })));
+```
+
+An Effect guard is a defect in `canSync`.
+
+Both accept options:
+
+- `refresh`: an Atom that the guard depends on outside the actor. The guard is asked again when it changes.
+- `signal`: the `AbortSignal` of the owner. After the abort the answer is `false`, and a guard that runs is interrupted.
 
 The Atom gives the UI a preview. The actor evaluates the predicate again when it processes the event. Use `actor.call(event)` when the caller must inspect the authoritative `transitioned` result.
 
