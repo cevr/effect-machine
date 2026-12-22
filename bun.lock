@@ -8,7 +8,7 @@
         "@changesets/changelog-github": "1.0.1",
         "@changesets/cli": "3.0.2",
         "@effect-machine/examples-shared": "file:./examples/shared",
-        "@effect/atom-react": "4.1.7",
+        "@effect/atom-react": "4.2.0",
         "@effect/atom-solid": "4.1.7",
         "@effect/tsgo": "0.47.2",
         "@solidjs/testing-library": "0.8.10",
@@ -18,7 +18,7 @@
         "@types/react-dom": "19.2.7",
         "@vitejs/plugin-react": "6.1.1",
         "concurrently": "10.0.5",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
         "effect-bun-test": "0.3.0",
         "jsdom": "30.0.1",
         "lefthook": "2.1.12",
@@ -136,9 +136,9 @@
 
     "@csstools/css-tokenizer": ["@csstools/css-tokenizer@4.0.0", "", {}, "sha512-QxULHAm7cNu72w97JUNCBFODFaXpbDg+dP8b/oWFAZ2MTRppA3U00Y2L1HqaS4J6yBqxwa/Y3nMBaxVKbB/NsA=="],
 
-    "@effect-machine/examples-shared": ["@effect-machine/examples-shared@file:examples/shared", { "dependencies": { "effect": "4.1.7" }, "devDependencies": { "typescript": "7.0.2" } }],
+    "@effect-machine/examples-shared": ["@effect-machine/examples-shared@file:examples/shared", { "dependencies": { "effect": "4.2.0" }, "devDependencies": { "typescript": "7.0.2" } }],
 
-    "@effect/atom-react": ["@effect/atom-react@4.1.7", "", { "peerDependencies": { "effect": "^4.1.7", "react": ">=19.0.0 <20.0.0", "scheduler": ">=0.25.0 <0.29.0" } }, "sha512-DDyKohcd4NsdHygwNW2BPzqoR4axSocMOhwQN2rEHfMYKo6EqpRcAsoFRs+rkyHp7YasFcYI8KyasW2sQhvQDQ=="],
+    "@effect/atom-react": ["@effect/atom-react@4.2.0", "", { "peerDependencies": { "effect": "^4.2.0", "react": ">=19.0.0 <20.0.0", "scheduler": ">=0.25.0 <0.29.0" } }, "sha512-nOax5yBTt7wPDx5D5+IfmIphpLJE6zchpBZy2EMgKG46M9b8o3apcbegSOfL5SNb8xrzHA+fzIfSNiuQTi5nsA=="],
 
     "@effect/atom-solid": ["@effect/atom-solid@4.1.7", "", { "peerDependencies": { "effect": "^4.1.7", "solid-js": ">=1.9.14 <2.0.0" } }, "sha512-Tgl5AY5+ha3FNQk1BHa+9YwmXNOmdO98bU6f7MZYoOBHhOmyx5HbgSbJLcKcKx3BBuOzfUFdjYcChPu2tTEbwQ=="],
 
@@ -506,7 +506,7 @@
 
     "dts-resolver": ["dts-resolver@3.0.0", "", { "peerDependencies": { "oxc-resolver": ">=11.0.0" }, "optionalPeers": ["oxc-resolver"] }, "sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q=="],
 
-    "effect": ["effect@4.1.7", "", {}, "sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing=="],
+    "effect": ["effect@4.2.0", "", {}, "sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ=="],
 
     "effect-bun-test": ["effect-bun-test@0.3.0", "", { "peerDependencies": { "bun": "*", "effect": ">=3.19.0" } }, "sha512-P2xZ4HBZg4bFw2ePY4E5UB6EZ2d1L/HO13+KdoprTYFuc8B1uTpdn7V4UU6qyYiYsqTY9DZ1TFB94Ekx2YLA4g=="],
 

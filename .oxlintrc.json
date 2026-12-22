@@ -169,6 +169,10 @@
       // concurrent workloads from changing the measured result.
       "files": ["benchmark/**/*.ts"],
       "rules": {
+        "effect/noAs": "off",
+        "effect/noNodeBuiltinImport": "off",
+        "effect/noNullish": "off",
+        "effect/noTernary": "off",
         "no-await-in-loop": "off",
         "typescript/no-non-null-assertion": "off",
         "effect/noAsyncFunction": "off",
