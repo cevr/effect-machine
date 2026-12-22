@@ -156,7 +156,7 @@ export interface SpawnEffectOptions {
   readonly name?: string;
 }
 
-export interface TaskOptions<State, Event, A, E1, ES, EF> {
+export interface TaskOptions<State, Event, A, E1, ES = Event, EF = Event> {
   readonly onSuccess?: (value: A, ctx: StateHandlerContext<State, Event>) => ES;
   readonly onFailure?: (error: E1, ctx: StateHandlerContext<State, Event>) => EF;
   readonly name?: string;
@@ -167,16 +167,13 @@ export interface TaskOptions<State, Event, A, E1, ES, EF> {
  * pick a handler set by plain assignability, never by a conditional type over
  * the run's value or error, so a type parameter counts through its constraint.
  */
-type TaskOptionsWith<
+type TaskOptionsWith<State, Event, A, E1, K extends "onSuccess" | "onFailure"> = TaskOptions<
   State,
   Event,
   A,
-  E1,
-  ES,
-  EF,
-  K extends "onSuccess" | "onFailure",
-> = TaskOptions<State, Event, A, E1, ES, EF> &
-  Required<Pick<TaskOptions<State, Event, A, E1, ES, EF>, K>>;
+  E1
+> &
+  Required<Pick<TaskOptions<State, Event, A, E1>, K>>;
 
 /**
  * The run of an overload that needs no `onSuccess`. The second member checks
@@ -423,6 +420,17 @@ type EventOf<ED extends Record<string, Schema.Struct.Fields>> = VariantsUnion<ED
   BrandedEvent &
   SchemaIdBrand<ED>;
 
+/**
+ * The bound of a state that a call names. The brand alone ties it to its schema; the
+ * full union as bound would be instantiated again by every builder call.
+ */
+type StateNameOf<SD extends Record<string, Schema.Struct.Fields>> = BrandedState &
+  SchemaIdBrand<SD>;
+
+/** The bound of an event that a call names. */
+type EventNameOf<ED extends Record<string, Schema.Struct.Fields>> = BrandedEvent &
+  SchemaIdBrand<ED>;
+
 export interface MakeConfig<
   SD extends Record<string, Schema.Struct.Fields>,
   ED extends Record<string, Schema.Struct.Fields>,
@@ -519,13 +527,13 @@ export class Machine<
 
   // ---- on ----
 
-  from<NS extends StateOf<_SD>, R1>(
+  from<NS extends StateNameOf<_SD>, R1>(
     state: TaggedOrConstructor<NS>,
     build: (
       scope: TransitionScope<State, Event, R, _SD, _ED, NS, Input, Output>,
     ) => TransitionScope<State, Event, R, _SD, _ED, NS, Input, Output, R1>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
-  from<NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>, R1>(
+  from<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, R1>(
     states: NS,
     build: (
       scope: TransitionScope<
@@ -534,7 +542,7 @@ export class Machine<
         R,
         _SD,
         _ED,
-        NS[number] extends TaggedOrConstructor<infer S extends StateOf<_SD>> ? S : never,
+        NS[number] extends TaggedOrConstructor<infer S extends StateNameOf<_SD>> ? S : never,
         Input,
         Output
       >,
@@ -544,7 +552,7 @@ export class Machine<
       R,
       _SD,
       _ED,
-      NS[number] extends TaggedOrConstructor<infer S extends StateOf<_SD>> ? S : never,
+      NS[number] extends TaggedOrConstructor<infer S extends StateNameOf<_SD>> ? S : never,
       Input,
       Output,
       R1
@@ -552,11 +560,11 @@ export class Machine<
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   from(
     stateOrStates:
-      | TaggedOrConstructor<StateOf<_SD>>
-      | ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
+      | TaggedOrConstructor<StateNameOf<_SD>>
+      | ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
     build: (
-      scope: TransitionScope<State, Event, R, _SD, _ED, StateOf<_SD>, Input, Output>,
-    ) => TransitionScope<State, Event, R, _SD, _ED, StateOf<_SD>, Input, Output, unknown>,
+      scope: TransitionScope<State, Event, R, _SD, _ED, StateNameOf<_SD>, Input, Output>,
+    ) => TransitionScope<State, Event, R, _SD, _ED, StateNameOf<_SD>, Input, Output, unknown>,
   ) {
     const states = toReadonlyArray(stateOrStates);
     build(new TransitionScope(this, states));
@@ -564,16 +572,10 @@ export class Machine<
   }
 
   /** @internal */
-  scopeTransition<
-    NS extends StateOf<_SD>,
-    NE extends EventOf<_ED>,
-    RS extends StateOf<_SD>,
-    R1,
-    RG = never,
-  >(
+  scopeTransition<NS extends StateNameOf<_SD>, NE extends EventNameOf<_ED>, R1, RG = never>(
     states: ReadonlyArray<TaggedOrConstructor<NS>>,
     event: TaggedOrConstructor<NE>,
-    handler: TransitionHandler<NS, NE, RS, R1, ExtractReply<NE>>,
+    handler: TransitionHandler<NS, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
     reenter: boolean,
     guard?: GuardPredicate<NS, NE, RG>,
   ): Machine<State, Event, R | R1 | RG, _SD, _ED, Input, Output> {
@@ -590,16 +592,15 @@ export class Machine<
   }
 
   /** Register transition for a single state */
-  on<NS extends StateOf<_SD>, NE extends EventOf<_ED>, RS extends StateOf<_SD>, R1 = never>(
+  on<NS extends StateNameOf<_SD>, NE extends EventNameOf<_ED>, R1 = never>(
     state: TaggedOrConstructor<NS>,
     event: TaggedOrConstructor<NE>,
-    handler: TransitionHandler<NS, NE, RS, R1, ExtractReply<NE>>,
+    handler: TransitionHandler<NS, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Register transition for multiple states (handler receives union of state types) */
   on<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
-    NE extends EventOf<_ED>,
-    RS extends StateOf<_SD>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
+    NE extends EventNameOf<_ED>,
     R1 = never,
   >(
     states: NS,
@@ -607,7 +608,7 @@ export class Machine<
     handler: TransitionHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
       NE,
-      RS,
+      StateOf<_SD>,
       R1,
       ExtractReply<NE>
     >,
@@ -629,23 +630,16 @@ export class Machine<
   // ---- when ----
 
   /** Register a conditional transition for a single state. */
-  when<
-    NS extends StateOf<_SD>,
-    NE extends EventOf<_ED>,
-    RS extends StateOf<_SD>,
-    RG = never,
-    R1 = never,
-  >(
+  when<NS extends StateNameOf<_SD>, NE extends EventNameOf<_ED>, RG = never, R1 = never>(
     state: TaggedOrConstructor<NS>,
     event: TaggedOrConstructor<NE>,
     predicate: GuardPredicate<NS, NE, RG>,
-    handler: TransitionHandler<NS, NE, RS, R1, ExtractReply<NE>>,
+    handler: TransitionHandler<NS, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
   ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
   /** Register a conditional transition for multiple states. */
   when<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
-    NE extends EventOf<_ED>,
-    RS extends StateOf<_SD>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
+    NE extends EventNameOf<_ED>,
     RG = never,
     R1 = never,
   >(
@@ -655,7 +649,7 @@ export class Machine<
     handler: TransitionHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
       NE,
-      RS,
+      StateOf<_SD>,
       R1,
       ExtractReply<NE>
     >,
@@ -682,16 +676,15 @@ export class Machine<
    * Use this to restart timers, re-run spawned effects, or reset state-scoped effects.
    */
   /** Single state */
-  reenter<NS extends StateOf<_SD>, NE extends EventOf<_ED>, RS extends StateOf<_SD>, R1 = never>(
+  reenter<NS extends StateNameOf<_SD>, NE extends EventNameOf<_ED>, R1 = never>(
     state: TaggedOrConstructor<NS>,
     event: TaggedOrConstructor<NE>,
-    handler: TransitionHandler<NS, NE, RS, R1, ExtractReply<NE>>,
+    handler: TransitionHandler<NS, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Multiple states */
   reenter<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
-    NE extends EventOf<_ED>,
-    RS extends StateOf<_SD>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
+    NE extends EventNameOf<_ED>,
     R1 = never,
   >(
     states: NS,
@@ -699,7 +692,7 @@ export class Machine<
     handler: TransitionHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
       NE,
-      RS,
+      StateOf<_SD>,
       R1,
       ExtractReply<NE>
     >,
@@ -724,23 +717,16 @@ export class Machine<
   }
 
   /** Register a conditional reenter transition for a single state. */
-  reenterWhen<
-    NS extends StateOf<_SD>,
-    NE extends EventOf<_ED>,
-    RS extends StateOf<_SD>,
-    RG = never,
-    R1 = never,
-  >(
+  reenterWhen<NS extends StateNameOf<_SD>, NE extends EventNameOf<_ED>, RG = never, R1 = never>(
     state: TaggedOrConstructor<NS>,
     event: TaggedOrConstructor<NE>,
     predicate: GuardPredicate<NS, NE, RG>,
-    handler: TransitionHandler<NS, NE, RS, R1, ExtractReply<NE>>,
+    handler: TransitionHandler<NS, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
   ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
   /** Register a conditional reenter transition for multiple states. */
   reenterWhen<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
-    NE extends EventOf<_ED>,
-    RS extends StateOf<_SD>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
+    NE extends EventNameOf<_ED>,
     RG = never,
     R1 = never,
   >(
@@ -750,7 +736,7 @@ export class Machine<
     handler: TransitionHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
       NE,
-      RS,
+      StateOf<_SD>,
       R1,
       ExtractReply<NE>
     >,
@@ -776,9 +762,9 @@ export class Machine<
    * Register a wildcard transition that fires from any state when no specific transition matches.
    * Specific `.on()` transitions always take priority over `.onAny()`.
    */
-  onAny<NE extends EventOf<_ED>, RS extends StateOf<_SD>, R1 = never>(
+  onAny<NE extends EventNameOf<_ED>, R1 = never>(
     event: TaggedOrConstructor<NE>,
-    handler: TransitionHandler<StateOf<_SD>, NE, RS, R1>,
+    handler: TransitionHandler<StateOf<_SD>, NE, StateOf<_SD>, R1>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output> {
     const eventTag = getTag(event);
     const transition: Transition<State, Event, never> = {
@@ -792,10 +778,10 @@ export class Machine<
   }
 
   /** Register a conditional wildcard transition. */
-  whenAny<NE extends EventOf<_ED>, RS extends StateOf<_SD>, RG = never, R1 = never>(
+  whenAny<NE extends EventNameOf<_ED>, RG = never, R1 = never>(
     event: TaggedOrConstructor<NE>,
     predicate: GuardPredicate<StateOf<_SD>, NE, RG>,
-    handler: TransitionHandler<StateOf<_SD>, NE, RS, R1>,
+    handler: TransitionHandler<StateOf<_SD>, NE, StateOf<_SD>, R1>,
   ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output> {
     const eventTag = getTag(event);
     const transition: Transition<State, Event, never> = {
@@ -839,20 +825,16 @@ export class Machine<
    * Register an eventless transition. The actor runs immediate transitions until stable.
    * UI observers see only the stable state.
    */
-  immediate<NS extends StateOf<_SD>, RS extends StateOf<_SD>, R1 = never>(
+  immediate<NS extends StateNameOf<_SD>, R1 = never>(
     state: TaggedOrConstructor<NS>,
-    handler: TransitionHandler<NS, EventOf<_ED>, RS, R1>,
+    handler: TransitionHandler<NS, EventOf<_ED>, StateOf<_SD>, R1>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
-  immediate<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
-    RS extends StateOf<_SD>,
-    R1 = never,
-  >(
+  immediate<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, R1 = never>(
     states: NS,
     handler: TransitionHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
       EventOf<_ED>,
-      RS,
+      StateOf<_SD>,
       R1
     >,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
@@ -874,15 +856,14 @@ export class Machine<
   /* eslint-enable @typescript-eslint/no-explicit-any */
 
   /** Register a conditional eventless transition for a single state. */
-  immediateWhen<NS extends StateOf<_SD>, RS extends StateOf<_SD>, RG = never, R1 = never>(
+  immediateWhen<NS extends StateNameOf<_SD>, RG = never, R1 = never>(
     state: TaggedOrConstructor<NS>,
     predicate: GuardPredicate<NS, EventOf<_ED>, RG>,
-    handler: TransitionHandler<NS, EventOf<_ED>, RS, R1>,
+    handler: TransitionHandler<NS, EventOf<_ED>, StateOf<_SD>, R1>,
   ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
   /** Register a conditional eventless transition for multiple states. */
   immediateWhen<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
-    RS extends StateOf<_SD>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
     RG = never,
     R1 = never,
   >(
@@ -895,7 +876,7 @@ export class Machine<
     handler: TransitionHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
       EventOf<_ED>,
-      RS,
+      StateOf<_SD>,
       R1
     >,
   ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
@@ -936,13 +917,13 @@ export class Machine<
    * handler or an inline arrow, which have no function name.
    */
   /** Single state */
-  spawn<NS extends StateOf<_SD>, R1>(
+  spawn<NS extends StateNameOf<_SD>, R1>(
     state: TaggedOrConstructor<NS>,
     handler: StateEffectHandler<NS, EventOf<_ED>, Scope.Scope | R1>,
     options?: SpawnEffectOptions,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Multiple states */
-  spawn<NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>, R1>(
+  spawn<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, R1>(
     states: NS,
     handler: StateEffectHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
@@ -1121,90 +1102,64 @@ export class Machine<
    * come first, so `A` and `E1` infer the same way for every call, and the
    * one-state group comes last, so a missing handler reports against the run.
    */
-  task<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
-    A,
-    E1,
-    R1,
-    ES extends EventOf<_ED>,
-    EF extends EventOf<_ED>,
-  >(
+  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, A, E1, R1>(
     states: NS,
     run: (
       ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
     ) => Effect.Effect<A, E1, Scope.Scope | R1>,
-    options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, E1, ES, EF, "onSuccess" | "onFailure">,
+    options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, E1, "onSuccess" | "onFailure">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Several states; the run cannot fail: `onSuccess` is required. */
-  task<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
-    A,
-    R1,
-    ES extends EventOf<_ED>,
-    EF extends EventOf<_ED>,
-  >(
+  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, A, R1>(
     states: NS,
     run: (
       ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
     ) => Effect.Effect<A, never, Scope.Scope | R1>,
-    options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, never, ES, EF, "onSuccess">,
+    options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, never, "onSuccess">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Several states; the run succeeds with an event and can fail: `onFailure` is required. */
-  task<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
-    A,
-    E1,
-    R1,
-    ES extends EventOf<_ED>,
-    EF extends EventOf<_ED>,
-  >(
+  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, A, E1, R1>(
     states: NS,
     run: (
       ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
     ) => EventRun<A, E1, Scope.Scope | R1, EventOf<_ED>>,
-    options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, E1, ES, EF, "onFailure">,
+    options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, E1, "onFailure">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Several states; the run succeeds with an event and cannot fail: no handler is required. */
-  task<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
-    A,
-    R1,
-    ES extends EventOf<_ED>,
-    EF extends EventOf<_ED>,
-  >(
+  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, A, R1>(
     states: NS,
     run: (
       ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
     ) => EventRun<A, never, Scope.Scope | R1, EventOf<_ED>>,
-    options: TaskOptions<StatesOf<NS>, EventOf<_ED>, A, never, ES, EF>,
+    options: TaskOptions<StatesOf<NS>, EventOf<_ED>, A, never>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** One state; the run can fail and succeeds with any value: both handlers are required. */
-  task<NS extends StateOf<_SD>, A, E1, R1, ES extends EventOf<_ED>, EF extends EventOf<_ED>>(
+  task<NS extends StateNameOf<_SD>, A, E1, R1>(
     state: TaggedOrConstructor<NS>,
     run: (ctx: StateHandlerContext<NS, EventOf<_ED>>) => Effect.Effect<A, E1, Scope.Scope | R1>,
-    options: TaskOptionsWith<NS, EventOf<_ED>, A, E1, ES, EF, "onSuccess" | "onFailure">,
+    options: TaskOptionsWith<NS, EventOf<_ED>, A, E1, "onSuccess" | "onFailure">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** One state; the run cannot fail: `onSuccess` is required. */
-  task<NS extends StateOf<_SD>, A, R1, ES extends EventOf<_ED>, EF extends EventOf<_ED>>(
+  task<NS extends StateNameOf<_SD>, A, R1>(
     state: TaggedOrConstructor<NS>,
     run: (ctx: StateHandlerContext<NS, EventOf<_ED>>) => Effect.Effect<A, never, Scope.Scope | R1>,
-    options: TaskOptionsWith<NS, EventOf<_ED>, A, never, ES, EF, "onSuccess">,
+    options: TaskOptionsWith<NS, EventOf<_ED>, A, never, "onSuccess">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** One state; the run succeeds with an event and can fail: `onFailure` is required. */
-  task<NS extends StateOf<_SD>, A, E1, R1, ES extends EventOf<_ED>, EF extends EventOf<_ED>>(
+  task<NS extends StateNameOf<_SD>, A, E1, R1>(
     state: TaggedOrConstructor<NS>,
     run: (
       ctx: StateHandlerContext<NS, EventOf<_ED>>,
     ) => EventRun<A, E1, Scope.Scope | R1, EventOf<_ED>>,
-    options: TaskOptionsWith<NS, EventOf<_ED>, A, E1, ES, EF, "onFailure">,
+    options: TaskOptionsWith<NS, EventOf<_ED>, A, E1, "onFailure">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** One state; the run succeeds with an event and cannot fail: no handler is required. */
-  task<NS extends StateOf<_SD>, A, R1, ES extends EventOf<_ED>, EF extends EventOf<_ED>>(
+  task<NS extends StateNameOf<_SD>, A, R1>(
     state: TaggedOrConstructor<NS>,
     run: (
       ctx: StateHandlerContext<NS, EventOf<_ED>>,
     ) => EventRun<A, never, Scope.Scope | R1, EventOf<_ED>>,
-    options: TaskOptions<NS, EventOf<_ED>, A, never, ES, EF>,
+    options: TaskOptions<NS, EventOf<_ED>, A, never>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /* eslint-disable @typescript-eslint/no-explicit-any -- overload implementation */
   task(
@@ -1338,7 +1293,7 @@ export class Machine<
    *   })
    * ```
    */
-  timeout<NS extends StateOf<_SD>>(
+  timeout<NS extends StateNameOf<_SD>>(
     state: TaggedOrConstructor<NS>,
     config: TimeoutConfig<NS, EventOf<_ED>>,
   ): Machine<State, Event, R, _SD, _ED, Input, Output> {
@@ -1408,9 +1363,11 @@ export class Machine<
    *   .postpone(State.Connecting, [Event.Data, Event.Cmd]) // multiple events
    * ```
    */
-  postpone<NS extends StateOf<_SD>>(
+  postpone<NS extends StateNameOf<_SD>>(
     state: TaggedOrConstructor<NS>,
-    events: TaggedOrConstructor<EventOf<_ED>> | ReadonlyArray<TaggedOrConstructor<EventOf<_ED>>>,
+    events:
+      | TaggedOrConstructor<EventNameOf<_ED>>
+      | ReadonlyArray<TaggedOrConstructor<EventNameOf<_ED>>>,
   ): Machine<State, Event, R, _SD, _ED, Input, Output> {
     const stateTag = getTag(state);
     const eventList = toReadonlyArray(events);
@@ -1430,7 +1387,7 @@ export class Machine<
     state: Tagged,
     output: (ctx: FinalContext<TaggedValue<State, Tagged>>) => O,
   ): Machine<State, Event, R, _SD, _ED, Input, Output | O>;
-  final<NS extends StateOf<_SD>, O>(
+  final<NS extends StateNameOf<_SD>, O>(
     state: TaggedOrConstructor<NS>,
     output?: (ctx: FinalContext<NS>) => O,
   ): Machine<State, Event, R, _SD, _ED, Input, Output | NS | O> {
@@ -1486,7 +1443,7 @@ class TransitionScope<
   R,
   _SD extends Record<string, Schema.Struct.Fields>,
   _ED extends Record<string, Schema.Struct.Fields>,
-  SelectedState extends StateOf<_SD>,
+  SelectedState extends StateNameOf<_SD>,
   Input,
   Output,
   RAdded = never,
@@ -1496,9 +1453,9 @@ class TransitionScope<
     private readonly states: ReadonlyArray<TaggedOrConstructor<SelectedState>>,
   ) {}
 
-  on<NE extends EventOf<_ED>, RS extends StateOf<_SD>, R1 = never>(
+  on<NE extends EventNameOf<_ED>, R1 = never>(
     event: TaggedOrConstructor<NE>,
-    handler: TransitionHandler<SelectedState, NE, RS, R1, ExtractReply<NE>>,
+    handler: TransitionHandler<SelectedState, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
   ): TransitionScope<State, Event, R, _SD, _ED, SelectedState, Input, Output, RAdded | R1> {
     this.machine.scopeTransition(this.states, event, handler, false);
     return this as TransitionScope<
@@ -1514,9 +1471,9 @@ class TransitionScope<
     >;
   }
 
-  reenter<NE extends EventOf<_ED>, RS extends StateOf<_SD>, R1 = never>(
+  reenter<NE extends EventNameOf<_ED>, R1 = never>(
     event: TaggedOrConstructor<NE>,
-    handler: TransitionHandler<SelectedState, NE, RS, R1, ExtractReply<NE>>,
+    handler: TransitionHandler<SelectedState, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
   ): TransitionScope<State, Event, R, _SD, _ED, SelectedState, Input, Output, RAdded | R1> {
     this.machine.scopeTransition(this.states, event, handler, true);
     return this as TransitionScope<
@@ -1532,10 +1489,10 @@ class TransitionScope<
     >;
   }
 
-  when<NE extends EventOf<_ED>, RS extends StateOf<_SD>, RG = never, R1 = never>(
+  when<NE extends EventNameOf<_ED>, RG = never, R1 = never>(
     event: TaggedOrConstructor<NE>,
     predicate: GuardPredicate<SelectedState, NE, RG>,
-    handler: TransitionHandler<SelectedState, NE, RS, R1, ExtractReply<NE>>,
+    handler: TransitionHandler<SelectedState, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
   ): TransitionScope<State, Event, R, _SD, _ED, SelectedState, Input, Output, RAdded | RG | R1> {
     this.machine.scopeTransition(this.states, event, handler, false, predicate);
     return this as TransitionScope<
@@ -1551,10 +1508,10 @@ class TransitionScope<
     >;
   }
 
-  reenterWhen<NE extends EventOf<_ED>, RS extends StateOf<_SD>, RG = never, R1 = never>(
+  reenterWhen<NE extends EventNameOf<_ED>, RG = never, R1 = never>(
     event: TaggedOrConstructor<NE>,
     predicate: GuardPredicate<SelectedState, NE, RG>,
-    handler: TransitionHandler<SelectedState, NE, RS, R1, ExtractReply<NE>>,
+    handler: TransitionHandler<SelectedState, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
   ): TransitionScope<State, Event, R, _SD, _ED, SelectedState, Input, Output, RAdded | RG | R1> {
     this.machine.scopeTransition(this.states, event, handler, true, predicate);
     return this as TransitionScope<
