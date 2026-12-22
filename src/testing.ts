@@ -3,7 +3,7 @@ import { Effect, SubscriptionRef } from "effect";
 import type { Machine } from "./machine.js";
 import { AssertionError } from "./errors.js";
 import { makeEventAdvancement } from "./internal/event-advancement.js";
-import { executeTransition, shouldPostpone } from "./internal/transition.js";
+import { shouldPostpone, stepEffect } from "./internal/transition.js";
 import { INTERNAL_INIT_EVENT } from "./internal/utils.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -55,7 +55,7 @@ const simulateImpl = Effect.fn("effect-machine.simulate")(function* <
   const machine = input;
   const machineInitial = machine._initial(options?.input);
   // eslint-disable-next-line effect/noAs -- internal eventless-transition sentinel
-  const initial = yield* executeTransition(machine, machineInitial, {
+  const initial = yield* stepEffect(machine, machineInitial, {
     _tag: INTERNAL_INIT_EVENT,
   } as E);
   const states: S[] = [initial.newState];
@@ -63,7 +63,7 @@ const simulateImpl = Effect.fn("effect-machine.simulate")(function* <
     let state = initial.newState;
     for (const event of events) {
       if (machine._isFinal(state._tag)) break;
-      const result = yield* executeTransition(machine, state, event);
+      const result = yield* stepEffect(machine, state, event);
       if (result.transitioned) {
         state = result.newState;
         states.push(state);
@@ -78,15 +78,14 @@ const simulateImpl = Effect.fn("effect-machine.simulate")(function* <
     shouldPostpone: (state: S, event: E) => shouldPostpone(machine, state._tag, event._tag),
     postpone: (_state: S, event: E) => Effect.succeed({ input: event, value: undefined }),
     process: (state: S, event: E) =>
-      executeTransition(machine, state, event).pipe(
+      stepEffect(machine, state, event).pipe(
         Effect.map((result) => {
           if (result.transitioned) states.push(result.newState);
           return {
             state: result.newState,
             transitioned: result.transitioned,
-            stateChanged:
-              result.transitioned && (result.newState._tag !== state._tag || result.reenter),
-            shouldStop: result.transitioned && machine._isFinal(result.newState._tag),
+            stateChanged: result.lifecycleRan,
+            shouldStop: result.isFinal,
             value: undefined,
           };
         }),
@@ -264,7 +263,7 @@ const createTestHarnessImpl = Effect.fn("effect-machine.createTestHarness")(func
   const machine = input;
   const machineInitial = machine._initial(options?.input);
   // eslint-disable-next-line effect/noAs -- internal eventless-transition sentinel
-  const initial = yield* executeTransition(machine, machineInitial, {
+  const initial = yield* stepEffect(machine, machineInitial, {
     _tag: INTERNAL_INIT_EVENT,
   } as E);
   const stateRef = yield* SubscriptionRef.make(initial.newState);
@@ -274,13 +273,12 @@ const createTestHarnessImpl = Effect.fn("effect-machine.createTestHarness")(func
     shouldPostpone: (state: S, event: E) => shouldPostpone(machine, state._tag, event._tag),
     postpone: (state: S, event: E) => Effect.succeed({ input: event, value: state }),
     process: (state: S, event: E) =>
-      executeTransition(machine, state, event).pipe(
+      stepEffect(machine, state, event).pipe(
         Effect.map((result) => ({
           state: result.newState,
           transitioned: result.transitioned,
-          stateChanged:
-            result.transitioned && (result.newState._tag !== state._tag || result.reenter),
-          shouldStop: result.transitioned && machine._isFinal(result.newState._tag),
+          stateChanged: result.lifecycleRan,
+          shouldStop: result.isFinal,
           value: result.newState,
         })),
       ),

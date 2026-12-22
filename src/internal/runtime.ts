@@ -1031,144 +1031,140 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
   const isStale = (queued: EventQueued): boolean =>
     queued._tag === "send" && queued.owner !== undefined && queued.owner !== stateScopeRef.current;
 
-  const processQueued = (currentState: S, queued: EventQueued) =>
-    Effect.gen(function* () {
-      const event = queued.event;
+  const processQueued = Effect.fnUntraced(function* (currentState: S, queued: EventQueued) {
+    const event = queued.event;
 
-      // An event that an ended state entry sent: drop it before any hook sees it. The
-      // entry queued it before its fibers were interrupted, or a host callback kept its client.
-      if (isStale(queued)) {
-        const dropped: ProcessEventResult<S, E> = {
-          newState: currentState,
-          previousState: currentState,
-          transitioned: false,
-          lifecycleRan: false,
-          isFinal: false,
-          hasReply: false,
-          deferReply: false,
-          reply: undefined,
-          postponed: false,
-          transitions: [],
-        };
-        return { shouldStop: false, stateChanged: false, result: dropped };
-      }
-
-      if (queued._tag === "ask" && deferredReplyRef !== undefined) {
-        deferredReplyRef.current = {
-          deferred: queued.reply,
-          schema: machine._replySchema(event._tag),
-        };
-      }
-
-      // Lifecycle: onEvent (actor emits @machine.event)
-      if (lifecycle?.onEvent !== undefined) yield* lifecycle.onEvent(currentState, event);
-
-      // Process event through core
-      const processing = processEventCoreImmediate(
-        machine,
-        currentState,
-        event,
-        stateScopeRef,
-        hooks,
-      );
-      let result: ProcessEventResult<S, E>;
-      if (isEffect(processing)) {
-        result = yield* processing;
-      } else {
-        result = processing;
-      }
-
-      // Update state if transitioned
-      if (result.transitioned) {
-        yield* SubscriptionRef.set(stateRef, result.newState);
-        const latest = result.transitions.at(-1);
-        if (latest !== undefined) {
-          yield* SubscriptionRef.set(latestTransitionRef, {
-            fromState: latest.previousState,
-            toState: latest.newState,
-            event: latest.event,
-          });
-        }
-        // A final state owns no effects: the loop stops after this event.
-        if (result.lifecycleRan && !result.isFinal) {
-          yield* enterState(
-            machine,
-            result.newState,
-            self,
-            stateScopeRef.current,
-            system,
-            actorId,
-            hooks,
-            generation,
-          );
-        }
-        notifyStateListeners(listeners, result.newState);
-      }
-
-      // Lifecycle: onStateChange (actor notifies listeners and saves durability)
-      if (lifecycle?.onStateChange !== undefined && result.transitioned) {
-        const stateChange = lifecycle.onStateChange(result, event);
-        if (isEffect(stateChange)) yield* stateChange;
-      }
-
-      // Settle reply/done Deferreds
-      switch (queued._tag) {
-        case "call":
-          yield* Deferred.succeed(queued.reply, result);
-          break;
-        case "sendWait":
-          yield* Deferred.succeed(queued.done, undefined);
-          break;
-        case "ask":
-          if (result.hasReply) {
-            if (deferredReplyRef?.current?.deferred === queued.reply) {
-              deferredReplyRef.current = undefined;
-            }
-            const replySchema = machine._replySchema(event._tag);
-            if (replySchema !== undefined) {
-              const decoded = yield* Schema.decodeUnknownEffect(replySchema)(result.reply).pipe(
-                Effect.catch((decodeError) =>
-                  Effect.gen(function* () {
-                    yield* Deferred.die(queued.reply, decodeError);
-                    return yield* Effect.die(decodeError);
-                  }),
-                ),
-              );
-              yield* Deferred.succeed(queued.reply, decoded);
-            } else {
-              yield* Deferred.succeed(queued.reply, result.reply);
-            }
-          } else if (!result.deferReply) {
-            if (deferredReplyRef?.current?.deferred === queued.reply) {
-              deferredReplyRef.current = undefined;
-            }
-            yield* Deferred.fail(
-              queued.reply,
-              NoReplyError.make({ actorId, eventTag: event._tag }),
-            );
-          }
-          break;
-      }
-
-      // Lifecycle: onProcessed (actor publishes to transitionsPubSub)
-      if (lifecycle?.onProcessed !== undefined && result.transitioned) {
-        const processed = lifecycle.onProcessed(result, event);
-        if (isEffect(processed)) yield* processed;
-      }
-
-      const shouldStop = result.isFinal && result.lifecycleRan;
-
-      // Lifecycle: onFinal (actor emits @machine.stop)
-      if (shouldStop && lifecycle?.onFinal !== undefined) {
-        yield* lifecycle.onFinal(result.newState);
-      }
-
-      return {
-        shouldStop,
-        stateChanged: result.lifecycleRan,
-        result,
+    // An event that an ended state entry sent: drop it before any hook sees it. The
+    // entry queued it before its fibers were interrupted, or a host callback kept its client.
+    if (isStale(queued)) {
+      const dropped: ProcessEventResult<S, E> = {
+        newState: currentState,
+        previousState: currentState,
+        transitioned: false,
+        lifecycleRan: false,
+        isFinal: false,
+        hasReply: false,
+        deferReply: false,
+        reply: undefined,
+        postponed: false,
+        transitions: [],
       };
-    });
+      return { shouldStop: false, stateChanged: false, result: dropped };
+    }
+
+    if (queued._tag === "ask" && deferredReplyRef !== undefined) {
+      deferredReplyRef.current = {
+        deferred: queued.reply,
+        schema: machine._replySchema(event._tag),
+      };
+    }
+
+    // Lifecycle: onEvent (actor emits @machine.event)
+    if (lifecycle?.onEvent !== undefined) yield* lifecycle.onEvent(currentState, event);
+
+    // Process event through core
+    const processing = processEventCoreImmediate(
+      machine,
+      currentState,
+      event,
+      stateScopeRef,
+      hooks,
+    );
+    let result: ProcessEventResult<S, E>;
+    if (isEffect(processing)) {
+      result = yield* processing;
+    } else {
+      result = processing;
+    }
+
+    // Update state if transitioned
+    if (result.transitioned) {
+      yield* SubscriptionRef.set(stateRef, result.newState);
+      const latest = result.transitions.at(-1);
+      if (latest !== undefined) {
+        yield* SubscriptionRef.set(latestTransitionRef, {
+          fromState: latest.previousState,
+          toState: latest.newState,
+          event: latest.event,
+        });
+      }
+      // A final state owns no effects: the loop stops after this event.
+      if (result.lifecycleRan && !result.isFinal) {
+        yield* enterState(
+          machine,
+          result.newState,
+          self,
+          stateScopeRef.current,
+          system,
+          actorId,
+          hooks,
+          generation,
+        );
+      }
+      notifyStateListeners(listeners, result.newState);
+    }
+
+    // Lifecycle: onStateChange (actor notifies listeners and saves durability)
+    if (lifecycle?.onStateChange !== undefined && result.transitioned) {
+      const stateChange = lifecycle.onStateChange(result, event);
+      if (isEffect(stateChange)) yield* stateChange;
+    }
+
+    // Settle reply/done Deferreds
+    switch (queued._tag) {
+      case "call":
+        yield* Deferred.succeed(queued.reply, result);
+        break;
+      case "sendWait":
+        yield* Deferred.succeed(queued.done, undefined);
+        break;
+      case "ask":
+        if (result.hasReply) {
+          if (deferredReplyRef?.current?.deferred === queued.reply) {
+            deferredReplyRef.current = undefined;
+          }
+          const replySchema = machine._replySchema(event._tag);
+          if (replySchema !== undefined) {
+            const decoded = yield* Schema.decodeUnknownEffect(replySchema)(result.reply).pipe(
+              Effect.catch((decodeError) =>
+                Effect.gen(function* () {
+                  yield* Deferred.die(queued.reply, decodeError);
+                  return yield* Effect.die(decodeError);
+                }),
+              ),
+            );
+            yield* Deferred.succeed(queued.reply, decoded);
+          } else {
+            yield* Deferred.succeed(queued.reply, result.reply);
+          }
+        } else if (!result.deferReply) {
+          if (deferredReplyRef?.current?.deferred === queued.reply) {
+            deferredReplyRef.current = undefined;
+          }
+          yield* Deferred.fail(queued.reply, NoReplyError.make({ actorId, eventTag: event._tag }));
+        }
+        break;
+    }
+
+    // Lifecycle: onProcessed (actor publishes to transitionsPubSub)
+    if (lifecycle?.onProcessed !== undefined && result.transitioned) {
+      const processed = lifecycle.onProcessed(result, event);
+      if (isEffect(processed)) yield* processed;
+    }
+
+    const shouldStop = result.isFinal && result.lifecycleRan;
+
+    // Lifecycle: onFinal (actor emits @machine.stop)
+    if (shouldStop && lifecycle?.onFinal !== undefined) {
+      yield* lifecycle.onFinal(result.newState);
+    }
+
+    return {
+      shouldStop,
+      stateChanged: result.lifecycleRan,
+      result,
+    };
+  });
 
   const initialState = yield* SubscriptionRef.get(stateRef);
   let currentState = initialState;

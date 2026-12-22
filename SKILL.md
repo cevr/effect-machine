@@ -293,6 +293,8 @@ const registered = definition.states.flatMap((state) =>
 );
 ```
 
+`Machine.step(machine, state, event)` gives one step without an actor: `state`, `outcome`, `transitions`, `stop`, `start`, `final`, `reply`. `Machine.explore(machine, { events, key?, maxStates? })` walks every reachable state: `states` (each with a shortest `path`), `edges`, `unreachable`, `deadEvents`, `notOffered`, `stuck`. `Machine.graph(machine)` lists states and edges without targets. `stepSync` and `exploreSync` are plain functions, for a machine without Effects in guards and handlers.
+
 `Machine.definition` reports registrations and names (`method`, `handlerName`, `guardName`, task names, spawn names), not targets. A spawn reports `options.name`, else the handler's function name. An `Effect.fn` handler has no function name: pass `{ name }` as the third `.spawn` argument. Use `Machine.replay` to find a target.
 
 ## Effect Atom
@@ -377,6 +379,8 @@ Input machines require `input: (entityId) => Input`. Use `initializeState` only 
 | `schema.ts`                          | State/Event schemas and copy helpers   |
 | `actor.ts`                           | ActorSystem, event loop                |
 | `testing.ts`                         | simulate, harness                      |
+| `step.ts`                            | Machine.step, initialStep              |
+| `graph.ts`                           | Machine.graph, explore                 |
 | `internal/runtime.ts`                | Shared runtime kernel (entity-machine) |
 | `internal/machine-initialization.ts` | Machine input resolution seam          |
 | `cluster/entity-machine.ts`          | Entity-machine adapter + persistence   |

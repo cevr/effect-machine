@@ -411,6 +411,17 @@ const registered = definition.states.flatMap((state) =>
 
 Both `simulate` and `createTestHarness` accept `Machine` directly.
 
+Property tests and model checks use the machine as the model:
+
+```ts
+const step = yield * Machine.step(machine, state, event); // step.state, step.outcome, step.start, step.stop
+const found = yield * Machine.explore(machine, { events: [E.Start, E.Done] });
+expect(found.states.filter(({ state }) => !isSafe(state))).toEqual([]);
+expect(found.unreachable).toEqual([]);
+```
+
+Offer the events that tasks and timers send too: `explore` runs no effects. Use `stepSync` and `exploreSync` when no guard or handler returns an Effect; they need no services.
+
 `Machine.definition` lists per state: `transitions` (in runtime candidate order), `immediate`, `effects` (spawn/task/timeout), `postponed` and `final`; per machine: `anyState` and `background`. It reports names, not targets: handlers compute targets at run time. Use `Machine.replay` to find a target. A spawn reports `options.name`, else the handler's function name. An `Effect.fn` handler has no function name: write `.spawn(S.X, Effect.fn("App.watchX")(watchX), { name: "watchX" })`.
 
 ## Effect Atom

@@ -100,8 +100,9 @@ describe("immediate transitions", () => {
     );
   });
 
-  it.scopedLive("defects instead of spinning forever in an eventless loop", () =>
-    Effect.gen(function* () {
+  it.scopedLive("defects instead of spinning forever in an eventless loop", () => {
+    const inspected: AnyInspectionEvent[] = [];
+    return Effect.gen(function* () {
       const machine = Machine.make({
         state: TestState,
         event: TestEvent,
@@ -117,6 +118,27 @@ describe("immediate transitions", () => {
       yield* actor.send(TestEvent.Check({ value: 1 }));
       const exit = yield* actor.awaitExit;
       expect(exit._tag).toBe("Defect");
-    }).pipe(Effect.provide(ActorSystemDefault)),
+      const errors = inspected.filter((event) => event.type === "@machine.error");
+      expect(errors.map((event) => event.phase)).toEqual(["transition"]);
+    }).pipe(
+      Effect.provide(ActorSystemDefault),
+      Effect.provideService(InspectorService, collectingInspector(inspected)),
+    );
+  });
+
+  it.effect("runs eventless transitions until the state is stable, over Effect handlers too", () =>
+    Effect.gen(function* () {
+      const Hop = State({ A: {}, B: {}, C: {}, D: {}, F: {} });
+      const Go = Event({ Go: {} });
+      const machine = Machine.make({ state: Hop, event: Go, initial: Hop.A })
+        .on(Hop.A, Go.Go, () => Hop.B)
+        .immediate(Hop.B, () => Effect.succeed(Hop.C))
+        .immediate(Hop.C, () => Hop.D)
+        .immediate(Hop.D, () => Hop.F);
+      const step = yield* Machine.step(machine, Hop.A, Go.Go);
+      expect(step.state).toBe(Hop.F);
+      expect(step.transitions.map(({ newState }) => newState._tag)).toEqual(["B", "C", "D", "F"]);
+      expect(Machine.stepSync(machine, Hop.C, Go.Go).state).toBe(Hop.F);
+    }),
   );
 });

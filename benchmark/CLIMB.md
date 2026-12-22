@@ -59,3 +59,35 @@ Each is compared with the state just before that step.
 ## What is left
 
 For one machine, 182,714: about 72,000 are the schemas and `Machine.make`, before the first builder call. The largest item of the calls is the returned `Machine<State, Event, ...>` (29,575, or 16%). It names both unions, and they are public type parameters. To remove that cost, `Machine` must take the schemas only, which changes every signature that names a machine.
+
+# After the climb
+
+## U4: one step
+
+The types cost nothing: 390,115 generated (equal), 31,456,204 in Vitrine (+0.2%, for the new functions).
+
+Runtime, in millions of CPU instructions (`perf stat`, processes that alternate). The first version of the shared step cost `actor-send` 5%. The step alone was not slower: 1,732 instructions against 1,721. The cost was in what each event allocates around it.
+
+| Step                                                                                      | actor-send against U3 |
+| ----------------------------------------------------------------------------------------- | --------------------: |
+| First version: `settle` and `apply` are closures inside the step                          |                 +5.3% |
+| Test on a field in place of `isEffect`: rejected                                          |                 +5.2% |
+| No closure in a function that each event passes                                           |                 +1.4% |
+| No closure and no list of guard results for a handler without a guard                     |                 +1.9% |
+| `processQueued` as one `Effect.fnUntraced`, not a new `Effect.gen` closure for each event |                  0.0% |
+
+Two runs of one version differ by up to 1%. The fourth row stays because it takes `simulate` from -46% to -53%.
+
+| Case                     |    U3 |    U4 | Change | Control |
+| ------------------------ | ----: | ----: | -----: | ------: |
+| simulate                 | 16796 |  7631 | -54.7% |   +0.2% |
+| actor-send               | 38995 | 39029 |  -0.5% |   +0.6% |
+| actor-call               | 44666 | 45169 |  +1.1% |       - |
+| actor-send-1-subscribers | 43556 | 43367 |  -0.4% |   -0.1% |
+| actor-send-8-subscribers | 62828 | 62870 |  +0.1% |       - |
+| subscribe-unsubscribe    |  4794 |  4712 |  -1.3% |   -0.6% |
+| forty-state-send         | 27255 | 26874 |  -3.3% |   +2.5% |
+| task-round-trip          | 28052 | 27872 |  -1.6% |   +1.0% |
+| spawn-start-stop         | 18360 | 17958 |  -1.6% |   -2.8% |
+
+"Control" is U3 against U3, and the change is against both U3 runs. The table is the median of 3 runs. `actor-call` and `actor-send-8-subscribers` moved by 5 points between two such runs, so they are the median of 7, and `actor-call` does 5 times the work there.

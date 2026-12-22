@@ -8,6 +8,12 @@ import { compositionProgram } from "../src/composition.js";
 import { runEffectGuard } from "../src/effect-guard.js";
 import { hardwareNavigationProgram } from "../src/hardware-navigation.js";
 import { inspectionProgram } from "../src/inspection.js";
+import {
+  checkPayment,
+  makePaymentMachine,
+  PaymentEvent,
+  PaymentState,
+} from "../src/model-check.js";
 import { persistenceProgram } from "../src/persistence.js";
 import { servicesAndTasksProgram } from "../src/services-and-tasks.js";
 import { supervisionProgram } from "../src/supervision.js";
@@ -63,5 +69,23 @@ describe("core examples", () => {
 
   it.scopedLive("updates only the selected Atom value", () =>
     Effect.map(atomProgram, (output) => expect(output).toEqual([0, 1])),
+  );
+
+  it.effect("checks a property in every reachable state of a machine", () =>
+    Effect.gen(function* () {
+      const checked = yield* checkPayment(makePaymentMachine());
+      expect(checked).toMatchObject({ status: "complete", violations: [] });
+      const lost = PaymentState.Offline({ payment: "pending", attempt: 3 });
+      expect(checked.stuck.map(({ state }) => state)).toEqual([lost]);
+
+      // The obvious way out breaks the property. The check gives the shortest script that does it.
+      const unsafe = makePaymentMachine().on(
+        PaymentState.Offline,
+        PaymentEvent.Cancel,
+        ({ state }) => PaymentState.Cancelled.with(state),
+      );
+      const { violations } = yield* checkPayment(unsafe);
+      expect(violations.map(({ path }) => path)).toEqual([["Pay", "ConnectionLost", "Cancel"]]);
+    }),
   );
 });

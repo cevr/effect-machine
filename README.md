@@ -233,7 +233,20 @@ yield * assertPath(machine, events, ["Idle", "Loading", "Done"]);
 yield * assertNeverReaches(machine, events, "Failed");
 ```
 
-Use `Machine.definition` to list every registration (transitions, Effects, postpone and final rules) per state and per machine, for example in a coverage test. It reports names, not targets:
+Use `Machine.step` for one event in one state. It gives the next state and the effects to stop and to start, and it runs no effect. The live actor takes the same step, so a machine can be the model in a property test. `Machine.stepSync` is a plain function for a machine without Effects in its guards and handlers.
+
+Use `Machine.explore` to check a property in every state that a list of events can reach:
+
+```ts
+const found = yield * Machine.explore(machine, { events: [Event.Start, Event.Loaded] });
+const violations = found.states.filter(({ state }) => !isSafe(state)); // each with its shortest `path`
+found.unreachable; // states that nothing reaches
+found.deadEvents; // events that nothing takes
+```
+
+`Machine.explore` runs no tasks and no timers: offer the events that they send. Keep the fields of the states small, or give a `key`. See [the example](./examples/core/src/model-check.ts).
+
+Use `Machine.graph` for the states and edges, and `Machine.definition` to list every registration (transitions, Effects, postpone and final rules) per state and per machine, for example in a coverage test. It reports names, not targets:
 
 ```ts
 const registered = Machine.definition(machine).states.flatMap((state) =>
