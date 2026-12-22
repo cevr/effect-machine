@@ -74,12 +74,17 @@ export const isDeferReplyResult = (value: unknown): value is DeferReplyResult<un
  * - When Reply is `never`: handler returns plain State (no reply allowed)
  * - When Reply is concrete: handler must return ReplyResult via Machine.reply()
  */
-export type TransitionResult<State, R, Reply = never> = [Reply] extends [never]
-  ? State | Effect.Effect<State, never, R>
-  :
-      | ReplyResult<State, Reply>
-      | DeferReplyResult<State>
-      | Effect.Effect<ReplyResult<State, Reply> | DeferReplyResult<State>, never, R>;
+export type TransitionResult<State, R, Reply = never> =
+  | ResultValue<State, Reply>
+  | Effect.Effect<ResultValue<State, Reply>, never, R>;
+
+/**
+ * The condition stays on the value: a condition around the whole result would be
+ * instantiated, with the state union in both branches, by every builder call.
+ */
+type ResultValue<State, Reply> = [Reply] extends [never]
+  ? State
+  : ReplyResult<State, Reply> | DeferReplyResult<State>;
 
 // ============================================================================
 // Constants

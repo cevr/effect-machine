@@ -77,9 +77,33 @@ type PayloadFields<F extends Schema.Struct.Fields> = {
 /**
  * Extract the TypeScript type from a TaggedStruct schema
  */
-type TaggedStructType<Tag extends string, Fields extends Schema.Struct.Fields> = Schema.Schema.Type<
-  Schema.TaggedStruct<Tag, PayloadFields<Fields>>
->;
+
+/** The tag as a field, so that one mapped type can build the whole value. */
+interface TagField<Tag extends string> {
+  readonly _tag: { readonly Type: Tag };
+}
+
+/** The fields that a plain mapped type cannot build: optional keys, mutable keys, reply metadata. */
+type SpecialKeys<Fields> = {
+  [K in keyof Fields]: K extends ReplySchemaSymbol
+    ? K
+    : Fields[K] extends
+          | { readonly "~type.optionality": "optional" }
+          | { readonly "~type.mutability": "mutable" }
+      ? K
+      : never;
+}[keyof Fields];
+
+type TaggedStructType<Tag extends string, Fields extends Schema.Struct.Fields> = [
+  SpecialKeys<Fields>,
+] extends [never]
+  ? {
+      readonly [K in keyof (Fields & TagField<Tag>)]: (Fields & TagField<Tag>)[K]["Type"];
+    } & {}
+  : Schema.Schema.Type<Schema.TaggedStruct<Tag, PayloadFields<Fields>>>;
+type ConstructorArgs<Fields extends Schema.Struct.Fields> = [SpecialKeys<Fields>] extends [never]
+  ? { readonly [K in keyof Fields]: Fields[K]["Type"] } & {}
+  : Schema.Struct.Type<PayloadFields<Fields>>;
 
 /**
  * Build variant schemas type from definition
@@ -156,7 +180,7 @@ type VariantConstructors<D extends Record<string, Schema.Struct.Fields>, Brand> 
           readonly with: (source: Brand) => TaggedStructType<K, D[K]> & Brand;
         }
     : ((
-        args: Schema.Struct.Type<PayloadFields<D[K]>>,
+        args: ConstructorArgs<D[K]>,
       ) => TaggedStructType<K, D[K]> & Brand & VariantReplyBrand<D[K]>) & {
         readonly with: VariantWith<TaggedStructType<K, D[K]>, Brand>;
         readonly _tag: K;

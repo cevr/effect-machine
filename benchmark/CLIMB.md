@@ -1,0 +1,59 @@
+# Type climb
+
+Each step is one change on the one before. "Generated" is `bun run bench:types` (3 runs, median), "Vitrine" is Bite's Vitrine at `cffc02ab900` with that build (main, step 0 and step 6: 3 runs, the others 1). The counts of instantiations do not depend on the host's load; the check times do.
+
+| Step                              | Generated: instantiations | Change |         Check s |       Memory MB | Vitrine: instantiations | Check s | Memory MB |
+| --------------------------------- | ------------------------: | -----: | --------------: | --------------: | ----------------------: | ------: | --------: |
+| main (0.32.2)                     |                 1,631,219 |        | see BASELINE.md | see BASELINE.md |              43,397,520 |    29.8 |      4967 |
+| 0: U1                             |                 1,789,169 |  +9.7% |           1.765 |             157 |              44,122,181 |    33.4 |      5012 |
+| 1: one mapped type per variant    |                   825,780 | -53.8% |           1.048 |             148 |              36,048,892 |    29.9 |      4838 |
+| 2: same for constructor arguments |                   731,078 | -11.5% |           1.084 |             145 |              35,766,294 |    29.3 |      4830 |
+| 3: bounds by brand                |                   559,162 | -23.5% |           0.903 |             142 |              33,541,745 |    27.1 |      4818 |
+| 4: no parameter for the result    |                   489,087 | -12.5% |           0.868 |             142 |              32,791,012 |    25.7 |      4817 |
+| 5: condition on the value         |                   428,318 | -12.4% |           0.886 |             142 |              32,039,554 |    26.8 |      4818 |
+| 6: no parameters for task events  |                   383,761 | -10.4% |           0.868 |             142 |              31,361,818 |    27.4 |      4821 |
+
+The result: -76.5% generated and -27.7% Vitrine against main. Vitrine reports the same errors, at the same places, for step 0 and for step 6 (540 lines). The last step gains 10.3%. Each idea after it gains under 2%, so the climb stops there.
+
+Load of the generated bench: 32 to 38, of Vitrine: 7 to 17.
+
+## What the trace showed
+
+`tsc --generateTrace` on one generated machine puts 1.35 s of the 1.78 s check time in its builder chain (step 6, TypeScript 6.0.3), but it gives no cost for a type. So we counted the instantiations by type and by caller, in a scratch copy of TypeScript 6.0.3 whose total differs from TypeScript 7.0.2 by 0.1%.
+
+The builder does not expand `VariantsUnion` again. The union is one cached type. But the compiler walks all of its 40 members each time it instantiates a type that holds the union, and a member was four nested mapped types. For one machine of 653,420:
+
+| Construct                                     |    Cost | Step    |
+| --------------------------------------------- | ------: | ------- |
+| Bounds of the named state, event and result   | 191,988 | 1, 3, 4 |
+| `Machine<...>` that each call returns         |  84,959 | 1       |
+| `HandlerContext` of each handler              |  75,461 | 1, 3    |
+| `TransitionResult` (a condition on the reply) |  54,486 | 1, 5    |
+
+1. **One mapped type per variant.** The value of a variant is one mapped type over its fields and its tag. Optional keys, mutable keys and reply metadata still use the type of `effect`. `test/variant-value-types.test.ts` compares both.
+2. **Arguments of a constructor.** The same change for `State.Variant(args)`.
+3. **Bounds by brand.** `NS extends StateOf<_SD>` became a bound on the brand of the schema. The brand is enough because it depends on the schema.
+4. **No type parameter for the result.** A handler returns `StateOf<_SD>`, not `RS extends StateOf<_SD>`: a bound is instantiated by each call.
+5. **The condition on the reply is on the value**, not around the whole result, so the state union is in one branch only.
+6. **No type parameters for the events of a task**, as in step 4.
+
+## Rejected
+
+Each is compared with the state just before that step.
+
+| Before step | Change                                                                 | Result            | Reason                                                         |
+| ----------- | ---------------------------------------------------------------------- | ----------------- | -------------------------------------------------------------- |
+| 1           | `NS extends State` in place of `StateOf<_SD>` (the catalog's proposal) | +2.1%             | It walks the same union, and 30 type errors in this repository |
+| 3           | The same after step 2                                                  | +0.3%             | As above                                                       |
+| 4           | `.on` and the others return `this`                                     | -1.3%             | Loses the requirements (`R`) of a handler                      |
+| 4           | Step 5 without step 4                                                  | -11%              | Seven correct calls stop compiling: `RS` is not inferred       |
+| 5           | `State & BrandedState` as the result                                   | +8.9%             | One more intersection for each member                          |
+| 6           | `variants` without `PayloadFields`                                     | -0.1%             | Under 2%, and wrong for an event with a reply                  |
+| 6           | `with` with a key remap in place of `Omit`                             | +12%              | One more mapped type for each call                             |
+| after 6     | `HandlerContext` as an inline object                                   | -0.3%             | Under 2%                                                       |
+| after 6     | `MachineSchemaBase` and `VariantWith` as type aliases                  | -0.05%, 0%        | Under 2%                                                       |
+| after 6     | No use of `Schema.Struct.Type` at all                                  | -8.4% at the best | Optional and mutable keys and replies need it (66 type errors) |
+
+## What is left
+
+For one machine, 182,714: about 72,000 are the schemas and `Machine.make`, before the first builder call. The largest item of the calls is the returned `Machine<State, Event, ...>` (29,575, or 16%). It names both unions, and they are public type parameters. To remove that cost, `Machine` must take the schemas only, which changes every signature that names a machine.
