@@ -166,6 +166,23 @@ machine.invoke(State.Loading, ({ state }) => Effect.flatMap(Api, (api) => api.lo
 
 The handlers run as a transition: `state` is the state at that time, with every update since the entry.
 
+### Restart one effect of a state
+
+`.reenter` restarts every effect of the state. To restart one of them when a value changes, and let the others go on, follow the state from a `.spawn`:
+
+```ts
+machine.spawn(State.Editing, ({ self }) =>
+  SubscriptionRef.changes(self.state).pipe(
+    Stream.map((state) => state.text),
+    Stream.changes,
+    Stream.switchMap((text) => Stream.fromEffect(check(text))),
+    Stream.runForEach((result) => self.send(Event.Checked(result))),
+  ),
+);
+```
+
+`Stream.switchMap` interrupts the old call. To keep the old call and drop the new one, use `FiberHandle.run(handle, check(text), { onlyIfMissing: true })`.
+
 ## Input, output, and composition
 
 ```ts

@@ -171,6 +171,10 @@ machine.invoke(S.Applying, applyCard, {
 - In a test: `Machine.outcome(machine, applyCard, Result.succeed(20))` is the event for `Machine.step`, `explore` and `replay`.
 - An event that only a `.spawn` sends: publish the actor as `Pick<ActorRef<State, PublicEvent>, "send" | "can" | "snapshot" | "subscribe">`.
 
+### Restart one effect, not its siblings
+
+`.reenter` restarts every effect of the state. For one effect: `.spawn` with `SubscriptionRef.changes(self.state)`, `Stream.map` to the value, `Stream.changes`, then `Stream.switchMap` (newest wins) or `FiberHandle.run(handle, effect, { onlyIfMissing: true })` (first wins). Put the value in the result event and compare it in the handler: a result can already be in the queue when the value changes.
+
 ### background — machine-lifetime (not state-scoped)
 
 ```ts
