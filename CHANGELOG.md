@@ -1,5 +1,77 @@
 # effect-machine
 
+## 0.33.0
+
+### Minor Changes
+
+- [#108](https://github.com/cevr/effect-machine/pull/108) [`0a4d6de`](https://github.com/cevr/effect-machine/commit/0a4d6de3106336e0e3af5c5f70ae341c6e5c9518) Thanks [@cevr](https://github.com/cevr)! - An event that a `.spawn` effect sends now belongs to its state entry. When the entry has ended, the machine drops the event, as it does for the result of a `.task` and for a `.timeout`.
+
+  - This holds for `self.send` and for `self.client.send`, also when a host callback keeps the client after the state exited.
+  - An event of an earlier entry is dropped when the same state is entered again.
+  - If a `.spawn` sends two events and the first one leaves the state, the second one is dropped. A `.postpone` in that state cannot carry an event of its own `.spawn` to the next state.
+
+  To signal after a state ends, send from `.background`, or send from outside with the actor.
+
+  The inspector does not report a dropped event. A test that waits for the report of a late event must wait for something else.
+
+- [#108](https://github.com/cevr/effect-machine/pull/108) [`0a4d6de`](https://github.com/cevr/effect-machine/commit/0a4d6de3106336e0e3af5c5f70ae341c6e5c9518) Thanks [@cevr](https://github.com/cevr)! - A final state has no handlers.
+
+  - After `.final(State.Done)`, a call that names `State.Done` does not compile: `.on`, `.when`, `.reenter`, `.reenterWhen`, `.immediate`, `.immediateWhen`, `.spawn`, `.task`, `.timeout`, `.postpone` and `.from`.
+  - `.final` throws a `FinalStateError` when the state already has handlers. The types cannot see this order. Call `.final` first to get a compile error for each case.
+  - The machine starts no `.spawn`, `.task` or `.timeout` on entry to a final state. Before, their synchronous part ran, and the inspector showed an effect event.
+  - `Machine` has a new last type parameter with the final tags. Its default is `never`.
+
+  A wildcard (`.onAny`, `.whenAny`) is not a handler of a final state.
+
+- [#111](https://github.com/cevr/effect-machine/pull/111) [`07f8c1c`](https://github.com/cevr/effect-machine/commit/07f8c1c33b24fe7ba4ae92be175f3d787f5b6af9) Thanks [@cevr](https://github.com/cevr)! - One line tests a machine against the laws that every machine must hold.
+
+  `assertLaws(machine, { layer, events, waits, check })` from the new entry `effect-machine/testing` sends generated events and waits to a live actor under a test clock. It finds:
+
+  - a handler that reads outside state, so the actor and `Machine.step` differ
+  - a state that a handler changed in place
+  - a fiber that still runs after its state was left, also a detached one
+  - an effect that did not start again on re-entry
+  - an event that was lost, arrived two times, or came from a state that was left
+  - a defect, an endless loop of events, and a state with no way out
+
+  Each run also shuffles the order of ready fibers, so it finds races. A failure prints a minimal script, and `run` replays it. `check` adds a rule of your own on the same runs. `runs` is the generator, for your own property tests.
+
+  The entry also exports the helpers for single paths (`simulate`, `assertPath` and the others). They stay in the main entry too.
+
+- [#109](https://github.com/cevr/effect-machine/pull/109) [`55fec64`](https://github.com/cevr/effect-machine/commit/55fec64f2a0622617d2e7494f22cae7debfc880f) Thanks [@cevr](https://github.com/cevr)! - A machine can be used without an actor, as the model in a test.
+
+  - `Machine.step(machine, state, event)` gives the next state, what the state did with the event (`transitioned`, `rejected`, `unhandled`, `postponed` or `stopped`), and the effects to stop and to start. It starts no fibers and reads no clock. `Machine.initialStep` does the same for the start of an actor.
+  - `Machine.explore(machine, { events })` walks every state that the events can reach. It gives a shortest path to each state, and reports states that nothing reaches, events that nothing takes, and states that nothing leaves.
+  - `Machine.graph(machine)` lists the states, the events that each state handles, and an edge for each handler. It runs no code of the machine, so an edge has no target.
+  - `Machine.stepSync`, `Machine.initialStepSync` and `Machine.exploreSync` are plain functions and need no services. They throw when a guard or a handler returns an Effect.
+
+  The live actor, `simulate`, `replay` and the test harness now take the same step. One thing changes for an actor: the inspector also gets a `@machine.error` for a defect in an eventless transition. `simulate` takes less than half of the CPU instructions.
+
+- [#105](https://github.com/cevr/effect-machine/pull/105) [`aff1614`](https://github.com/cevr/effect-machine/commit/aff1614f5befdc54867363d67c4070b66867fb48) Thanks [@cevr](https://github.com/cevr)! - `State.Variant.with(source, fields)` and `Event.Variant.with` now check their arguments. The types accepted any object before, so a call with a missing field compiled and built an invalid state.
+
+  - The source must be a value of the same `State` or `Event` schema. For other data, call the constructor.
+  - A field that the source does not have, or has with another type, is required in `fields`. A required field does not accept `undefined`.
+  - `fields` can name only fields of the target. An object that is spread into it can have no other keys.
+  - The union-level `State.with(source, fields)` checks the type of each shared field. It accepted `unknown` before.
+  - `State.$match` gives its handlers state values, so a handler can pass its value to `with`.
+  - The schema brand now depends on the schema, so states of schemas with different definitions are different types.
+  - Handlers of `.onAny` and `.whenAny` get a state with the brand of its schema, as other handlers do.
+  - `(condition ? State.A : State.B).with(source, fields)` does not compile, because TypeScript cannot call a union of generic functions. Choose between two calls instead.
+
+  Nothing changes when the machine runs. Apart from the last case and an extra key in a spread, a new type error is a source that is not a state, or a call whose types do not show that every field is there.
+
+- [#110](https://github.com/cevr/effect-machine/pull/110) [`39643c5`](https://github.com/cevr/effect-machine/commit/39643c520dbca8bb17e5ddc71bf4cc6863b3a617) Thanks [@cevr](https://github.com/cevr)! - An event that no handler takes is now visible.
+
+  - An inspector gets `@machine.unhandled` with the state, the event and the reason: `no-handler`, or `rejected` when no guard passed. A `switch` over every `InspectionEvent` type needs one more case.
+  - `Machine.make({ ..., onUnhandled })` sets what a live actor does when its state has no handler for an event: `"ignore"` (the default, as before), `"warn"` to log a warning, or `"fail"` to stop with an `UnhandledEventError` defect. A guard that refuses an event does not count.
+  - `Machine.audit(machine)` lists the events that no state handles and the states that are not final and have no way out. It runs no code of the machine.
+
+### Patch Changes
+
+- [#107](https://github.com/cevr/effect-machine/pull/107) [`628ea67`](https://github.com/cevr/effect-machine/commit/628ea67edc4cbe85d4d0f77077836de3ac8482e7) Thanks [@cevr](https://github.com/cevr)! - A machine is much cheaper to type-check: 76% fewer type instantiations than 0.32.2, on three generated machines of 40 states each. States, events, handlers and error messages keep their types.
+
+  The type parameters of the builder methods changed. The state that a handler returns (`RS`) and the events of a task (`ES`, `EF`) are no longer parameters, and a named state or event is bound by the brand of its schema. This matters only to a call that writes the type arguments of a builder method.
+
 ## 0.32.2
 
 ### Patch Changes
