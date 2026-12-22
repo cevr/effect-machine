@@ -15,6 +15,7 @@ This directory is a Bun workspace. Each package uses the repository source. The 
 | Recovery and durability                     | [`core/src/persistence.ts`](./core/src/persistence.ts)                 | A new actor recovers the last committed state                            |
 | Supervision                                 | [`core/src/supervision.ts`](./core/src/supervision.ts)                 | A state-owned Effect defects once and restarts within a budget           |
 | Inspection                                  | [`core/src/inspection.ts`](./core/src/inspection.ts)                   | Events, transitions, and named guard results are observable              |
+| Model check                                 | [`core/src/model-check.ts`](./core/src/model-check.ts)                 | `Machine.explore` checks a property in every reachable state             |
 | Framework-neutral Atom                      | [`core/src/atom.ts`](./core/src/atom.ts)                               | Writable selectors suppress unrelated updates                            |
 | React, Suspense, selectors, and Motion      | [`react/src/app.tsx`](./react/src/app.tsx)                             | Atom-owned actor startup and retained exit data                          |
 | Solid, Suspense, selectors, and transitions | [`solid/src/app.tsx`](./solid/src/app.tsx)                             | Fine-grained selected computations and retained exit data                |

@@ -52,7 +52,7 @@ import type { MachineStateSchema, MachineEventSchema, VariantsUnion } from "./sc
 import { FinalStateError } from "./errors.js";
 import type { ActorStoppedError, DuplicateActorError } from "./errors.js";
 import { makeEventAdvancement } from "./internal/event-advancement.js";
-import { executeTransition, shouldPostpone } from "./internal/transition.js";
+import { shouldPostpone, stepEffect } from "./internal/transition.js";
 import { ActorInspection, emitWithTimestamp } from "./internal/inspection.js";
 import {
   MachineInitialization,
@@ -1785,20 +1785,19 @@ const replayImpl = Effect.fn("effect-machine.replay")(function* <
 ) {
   const machine = input;
   const from = options?.from ?? machine._initial(options?.input);
-  const initial = yield* executeTransition(machine, from, { _tag: INTERNAL_INIT_EVENT } as E);
+  const initial = yield* stepEffect(machine, from, { _tag: INTERNAL_INIT_EVENT } as E);
   const advancement = makeEventAdvancement({
     initial: initial.newState,
     isFinal: (state: S) => machine._isFinal(state._tag),
     shouldPostpone: (state: S, event: E) => shouldPostpone(machine, state._tag, event._tag),
     postpone: (_state: S, event: E) => Effect.succeed({ input: event, value: undefined }),
     process: (state: S, event: E) =>
-      executeTransition(machine, state, event).pipe(
+      stepEffect(machine, state, event).pipe(
         Effect.map((result) => ({
           state: result.newState,
           transitioned: result.transitioned,
-          stateChanged:
-            result.transitioned && (result.newState._tag !== state._tag || result.reenter),
-          shouldStop: result.transitioned && machine._isFinal(result.newState._tag),
+          stateChanged: result.lifecycleRan,
+          shouldStop: result.isFinal,
           value: undefined,
         })),
       ),
@@ -1858,6 +1857,19 @@ export const definition = <
 ): MachineDefinition<S["_tag"], E["_tag"]> =>
   // The schema variants carry exactly the state and event tags.
   machine._definition() as MachineDefinition<S["_tag"], E["_tag"]>;
+
+export { initialStep, initialStepSync, step, stepSync } from "./step.js";
+export type { InitialStep, StateEffect, Step, StepOutcome } from "./step.js";
+export { explore, exploreSync, graph } from "./graph.js";
+export type {
+  Exploration,
+  ExploredEdge,
+  ExploredState,
+  ExploreOptions,
+  GraphEdge,
+  GraphState,
+  MachineGraph,
+} from "./graph.js";
 
 // Reply helpers
 export const reply = makeReply;

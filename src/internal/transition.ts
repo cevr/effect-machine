@@ -2,8 +2,8 @@
  * Transition execution and indexing.
  *
  * Combines:
- * - Transition execution logic (for event processing, simulation, test harness)
- * - Event processing core (shared between actor and cluster entity)
+ * - The step: one event in one state, shared by the actor and every offline helper
+ * - Event processing core: a step with the state scope and the inspection hooks of an actor
  * - O(1) indexed lookup by state/event tag
  *
  * @internal
@@ -12,7 +12,7 @@ import { Cause, Effect, Exit, Scope } from "effect";
 
 import type { Machine, MachineRef, HandlerContext } from "../machine.js";
 import type { ActorSystemService } from "../actor.js";
-import type { Transition } from "./machine-definition.js";
+import type { SpawnEffect, Transition } from "./machine-definition.js";
 import { isEffect, isReplyResult, isDeferReplyResult, INTERNAL_ENTER_EVENT } from "./utils.js";
 import type { ReplyResult, DeferReplyResult } from "./utils.js";
 
@@ -78,45 +78,60 @@ const completeTransition = <S, E>(
   };
 };
 
-/**
- * Execute a transition for a given state and event.
- * Handles transition resolution and handler invocation.
- *
- * Used by:
- * - processEvent in actor.ts (actual actor event loop)
- * - simulate in testing.ts (pure transition simulation)
- * - createTestHarness.send in testing.ts (step-by-step testing)
- *
- * @internal
- */
-export const executeTransition = <
-  S extends { readonly _tag: string },
-  E extends { readonly _tag: string },
-  R,
->(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  machine: Machine<S, E, R, any, any, any, any>,
+const noTransition = <S, E>(currentState: S): ExecutedTransition<S, E> => ({
+  newState: currentState,
+  transitioned: false,
+  reenter: false,
+  hasReply: false,
+  deferReply: false,
+  reply: undefined,
+  transition: undefined,
+  steps: [],
+});
+
+type HandlerResult<S> = S | ReplyResult<S, unknown> | DeferReplyResult<S>;
+
+/** A throwing handler becomes a defect Effect. */
+const runHandler = <S, E>(
   currentState: S,
   event: E,
-) =>
-  Effect.suspend(() => {
-    const result = executeTransitionImmediate(machine, currentState, event);
-    let first: Effect.Effect<ExecutedTransition<S, E>>;
-    if (isEffect(result)) {
-      first = result;
-    } else {
-      first = Effect.succeed(result);
-    }
-    return first.pipe(
-      Effect.flatMap((initialResult) =>
-        stabilizeTransition(machine, currentState, event, initialResult),
-      ),
-    );
-  });
+  transition: Transition<S, E, never>,
+): ExecutedTransition<S, E> | Effect.Effect<ExecutedTransition<S, E>> => {
+  let raw: ReturnType<typeof transition.handler>;
+  try {
+    raw = transition.handler({ state: currentState, event });
+  } catch (defect) {
+    return Effect.die(defect);
+  }
+  if (!isEffect(raw)) return completeTransition(currentState, event, transition, raw);
+  // SAFETY: The transition type fixes the state and error domains.
+  return completeLater(currentState, event, transition, raw as Effect.Effect<HandlerResult<S>>);
+};
+
+const completeLater = <S, E>(
+  currentState: S,
+  event: E,
+  transition: Transition<S, E, never>,
+  raw: Effect.Effect<HandlerResult<S>>,
+): Effect.Effect<ExecutedTransition<S, E>> =>
+  Effect.map(raw, (value) => completeTransition(currentState, event, transition, value));
+
+const runInspectedHandler = <S, E>(
+  currentState: S,
+  event: E,
+  transition: Transition<S, E, never>,
+  onOperation: NonNullable<ProcessEventHooks<S, E>["onOperation"]>,
+): Effect.Effect<ExecutedTransition<S, E>> =>
+  onOperation({
+    operation: transition.handler.name || "<inline>",
+    state: currentState,
+    event,
+  }).pipe(
+    Effect.andThen(Effect.suspend(() => toEffect(runHandler(currentState, event, transition)))),
+  );
 
 /**
- * Execute a transition without adding an Effect boundary for a synchronous handler.
- * A throwing handler becomes a defect Effect.
+ * Take the first candidate that applies, without an Effect boundary for a synchronous handler.
  *
  * @internal
  */
@@ -129,165 +144,45 @@ const executeTransitionCandidatesImmediate = <
   candidates: ReadonlyArray<Transition<S, E, never>>,
   hooks?: ProcessEventHooks<S, E>,
 ): ExecutedTransition<S, E> | Effect.Effect<ExecutedTransition<S, E>> => {
+  const first = candidates[0];
+  if (first === undefined) return noTransition(currentState);
+  // Most handlers have no guard, so this path makes no closure and no list of evaluations.
+  if (first.guard !== undefined) return executeGuarded(currentState, event, candidates, hooks);
+  if (hooks?.onOperation === undefined) return runHandler(currentState, event, first);
+  return runInspectedHandler(currentState, event, first, hooks.onOperation);
+};
+
+const executeGuarded = <S extends { readonly _tag: string }, E extends { readonly _tag: string }>(
+  currentState: S,
+  event: E,
+  candidates: ReadonlyArray<Transition<S, E, never>>,
+  hooks: ProcessEventHooks<S, E> | undefined,
+): ExecutedTransition<S, E> | Effect.Effect<ExecutedTransition<S, E>> => {
   let resolution: TransitionResolution<S, E> | Effect.Effect<TransitionResolution<S, E>>;
   try {
     resolution = evaluateTransitions(candidates, currentState, event);
   } catch (defect) {
     return Effect.die(defect);
   }
-
+  const execute = (
+    transition: Transition<S, E, never> | undefined,
+  ): ExecutedTransition<S, E> | Effect.Effect<ExecutedTransition<S, E>> => {
+    if (transition === undefined) return noTransition(currentState);
+    if (hooks?.onOperation === undefined) return runHandler(currentState, event, transition);
+    return runInspectedHandler(currentState, event, transition, hooks.onOperation);
+  };
   const executeResolved = (
     resolved: TransitionResolution<S, E>,
   ): ExecutedTransition<S, E> | Effect.Effect<ExecutedTransition<S, E>> => {
-    const transition = resolved.transition;
-
-    if (transition === undefined) {
-      const unhandled: ExecutedTransition<S, E> = {
-        newState: currentState,
-        transitioned: false as const,
-        reenter: false,
-        hasReply: false,
-        deferReply: false,
-        reply: undefined,
-        transition: undefined,
-        steps: [],
-      };
-      if (hooks?.onGuard === undefined || resolved.evaluations.length === 0) return unhandled;
-      return Effect.forEach(resolved.evaluations, hooks.onGuard, { discard: true }).pipe(
-        Effect.as(unhandled),
-      );
-    }
-
-    const runHandler = (): ExecutedTransition<S, E> | Effect.Effect<ExecutedTransition<S, E>> => {
-      const handlerCtx: HandlerContext<S, E> = { state: currentState, event };
-      let raw: ReturnType<typeof transition.handler>;
-      try {
-        raw = transition.handler(handlerCtx);
-      } catch (defect) {
-        return Effect.die(defect);
-      }
-      type HandlerResult = S | ReplyResult<S, unknown> | DeferReplyResult<S>;
-
-      if (isEffect(raw)) {
-        // SAFETY: The transition type fixes the state and error domains.
-        return (raw as Effect.Effect<HandlerResult, never>).pipe(
-          Effect.map((value) => completeTransition(currentState, event, transition, value)),
-        );
-      }
-
-      return completeTransition(currentState, event, transition, raw);
-    };
-
-    const runInspectedHandler = () => {
-      if (hooks?.onOperation === undefined) return runHandler();
-      return hooks
-        .onOperation({
-          operation: transition.handler.name || "<inline>",
-          state: currentState,
-          event,
-        })
-        .pipe(
-          Effect.andThen(
-            Effect.suspend(() => {
-              const result = runHandler();
-              if (isEffect(result)) return result;
-              return Effect.succeed(result);
-            }),
-          ),
-        );
-    };
-
-    if (hooks?.onGuard === undefined || resolved.evaluations.length === 0) {
-      return runInspectedHandler();
-    }
+    if (hooks?.onGuard === undefined) return execute(resolved.transition);
     return Effect.forEach(resolved.evaluations, hooks.onGuard, { discard: true }).pipe(
-      Effect.andThen(
-        Effect.suspend(() => {
-          const result = runInspectedHandler();
-          if (isEffect(result)) return result;
-          return Effect.succeed(result);
-        }),
-      ),
+      Effect.andThen(Effect.suspend(() => toEffect(execute(resolved.transition)))),
     );
   };
 
   if (!isEffect(resolution)) return executeResolved(resolution);
-  return resolution.pipe(
-    Effect.flatMap((resolved) => {
-      const result = executeResolved(resolved);
-      if (isEffect(result)) return result;
-      return Effect.succeed(result);
-    }),
-  );
+  return Effect.flatMap(resolution, (resolved) => toEffect(executeResolved(resolved)));
 };
-
-export const executeTransitionImmediate = <
-  S extends { readonly _tag: string },
-  E extends { readonly _tag: string },
-  R,
->(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  machine: Machine<S, E, R, any, any, any, any>,
-  currentState: S,
-  event: E,
-  hooks?: ProcessEventHooks<S, E>,
-): ExecutedTransition<S, E> | Effect.Effect<ExecutedTransition<S, E>> =>
-  executeTransitionCandidatesImmediate(
-    currentState,
-    event,
-    machine._findTransitions(currentState._tag, event._tag),
-    hooks,
-  );
-
-const stabilizeTransition = <
-  S extends { readonly _tag: string },
-  E extends { readonly _tag: string },
-  R,
->(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  machine: Machine<S, E, R, any, any, any, any>,
-  initialState: S,
-  event: E,
-  result: ExecutedTransition<S, E>,
-  hooks?: ProcessEventHooks<S, E>,
-) =>
-  Effect.gen(function* () {
-    const steps = [...result.steps];
-    let stableState = result.newState;
-    let lifecycleRequired = result.reenter || stableState._tag !== initialState._tag;
-    let depth = 0;
-
-    while (true) {
-      const candidates = machine._findImmediateTransitions(stableState._tag);
-      if (candidates.length === 0) break;
-      depth += 1;
-      if (depth > 100) {
-        return yield* Effect.die(
-          new Error("Immediate transition limit exceeded. Check for an eventless loop."),
-        );
-      }
-      const immediate = executeTransitionCandidatesImmediate(stableState, event, candidates, hooks);
-      let next: ExecutedTransition<S, E>;
-      if (isEffect(immediate)) {
-        next = yield* immediate;
-      } else {
-        next = immediate;
-      }
-      if (!next.transitioned) break;
-      if (next.reenter || next.newState._tag !== stableState._tag) lifecycleRequired = true;
-      steps.push(...next.steps);
-      stableState = next.newState;
-    }
-
-    return {
-      ...result,
-      newState: stableState,
-      transitioned: steps.length > 0,
-      reenter: lifecycleRequired,
-      transition: steps.at(-1)?.transition,
-      steps,
-    } satisfies ExecutedTransition<S, E>;
-  });
 
 // ============================================================================
 // Event Processing Core (shared by actor and entity-machine)
@@ -379,129 +274,180 @@ export const shouldPostpone = <
   eventTag: string,
 ): boolean => machine._shouldPostpone(stateTag, eventTag);
 
+const toEffect = <A>(value: A | Effect.Effect<A>): Effect.Effect<A> => {
+  if (isEffect(value)) return value;
+  return Effect.succeed(value);
+};
+
+/** A guard or a handler that threw. It stays an Exit, so that a synchronous caller can tell. @internal */
+export const isDefect = <A>(step: Effect.Effect<A>): step is Exit.Exit<never> =>
+  Exit.isExit(step) && Exit.isFailure(step);
+
+/** Join the steps so far with an eventless transition. The reply stays that of the event. */
+const joinTransitions = <S extends { readonly _tag: string }, E>(
+  done: ExecutedTransition<S, E>,
+  next: ExecutedTransition<S, E>,
+): ExecutedTransition<S, E> => ({
+  ...done,
+  transitioned: true,
+  newState: next.newState,
+  reenter: done.reenter || next.reenter || next.newState._tag !== done.newState._tag,
+  steps: [...done.steps, ...next.steps],
+});
+
+/** `settle` after an eventless transition that is an Effect. */
+const settleAfter = <S extends { readonly _tag: string }, E extends { readonly _tag: string }, R>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  machine: Machine<S, E, R, any, any, any, any>,
+  previousState: S,
+  event: E,
+  hooks: ProcessEventHooks<S, E> | undefined,
+  done: ExecutedTransition<S, E>,
+  next: Effect.Effect<ExecutedTransition<S, E>>,
+  depth: number,
+): Effect.Effect<ProcessEventResult<S, E>> =>
+  Effect.flatMap(next, (result) => {
+    if (!result.transitioned) return Effect.succeed(completeStep(machine, previousState, done));
+    const joined = joinTransitions(done, result);
+    return toEffect(settle(machine, previousState, event, hooks, joined, depth));
+  });
+
 /**
- * Process a single event through the machine.
+ * Take the eventless transitions until the state is stable. Every event of an actor passes here
+ * and through the functions below, so they make no closure when nothing is an Effect.
+ */
+const settle = <S extends { readonly _tag: string }, E extends { readonly _tag: string }, R>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  machine: Machine<S, E, R, any, any, any, any>,
+  previousState: S,
+  event: E,
+  hooks: ProcessEventHooks<S, E> | undefined,
+  first: ExecutedTransition<S, E>,
+  passed: number,
+): ProcessEventResult<S, E> | Effect.Effect<ProcessEventResult<S, E>> => {
+  let done = first;
+  for (let depth = passed; ; depth++) {
+    const candidates = machine._findImmediateTransitions(done.newState._tag);
+    if (candidates.length === 0) break;
+    if (depth >= 100) {
+      return Effect.die(
+        new Error("Immediate transition limit exceeded. Check for an eventless loop."),
+      );
+    }
+    const next = executeTransitionCandidatesImmediate(done.newState, event, candidates, hooks);
+    if (isEffect(next)) {
+      if (isDefect(next)) return next;
+      return settleAfter(machine, previousState, event, hooks, done, next, depth + 1);
+    }
+    if (!next.transitioned) break;
+    done = joinTransitions(done, next);
+  }
+  return completeStep(machine, previousState, done);
+};
+
+const completeStep = <S extends { readonly _tag: string }, E extends { readonly _tag: string }, R>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  machine: Machine<S, E, R, any, any, any, any>,
+  previousState: S,
+  done: ExecutedTransition<S, E>,
+): ProcessEventResult<S, E> => {
+  const { newState, transitioned } = done;
+  return {
+    newState,
+    previousState,
+    transitioned,
+    lifecycleRan: transitioned && (done.reenter || newState._tag !== previousState._tag),
+    isFinal: transitioned && machine._isFinal(newState._tag),
+    hasReply: done.hasReply,
+    deferReply: done.deferReply,
+    reply: done.reply,
+    postponed: false,
+    transitions: done.steps,
+  };
+};
+
+/**
+ * One event in one state: the transition, then the eventless transitions until the state is
+ * stable. This is the only transition function. The live actor, `simulate`, `replay`, the test
+ * harness and `Machine.step` all call it. It starts no fibers and reads no clock.
  *
- * Handles:
- * - Transition execution
- * - State scope lifecycle (close old, create new)
- * - Running spawn effects
- *
- * Optional hooks allow inspection/tracing without coupling to specific impl.
+ * The result is a value when no guard or handler returned an Effect. A handler that throws
+ * gives a defect `Exit`.
  *
  * @internal
  */
-export const processEventCore = <
+export const stepImmediate = <
   S extends { readonly _tag: string },
   E extends { readonly _tag: string },
   R,
 >(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   machine: Machine<S, E, R, any, any, any, any>,
-  currentState: S,
+  previousState: S,
   event: E,
-  self: MachineRef<E, S>,
-  stateScopeRef: { current: Scope.Closeable },
-  system: ActorSystemService,
-  actorId: string,
   hooks?: ProcessEventHooks<S, E>,
-  generation = 0,
-) =>
-  Effect.suspend(() => {
-    const processed = processEventCoreImmediate(machine, currentState, event, stateScopeRef, hooks);
-    return Effect.gen(function* () {
-      let result: ProcessEventResult<S, E>;
-      if (isEffect(processed)) result = yield* processed;
-      else result = processed;
-      if (!result.lifecycleRan || result.isFinal) return result;
-      yield* enterState(
-        machine,
-        result.newState,
-        self,
-        stateScopeRef.current,
-        system,
-        actorId,
-        hooks,
-        generation,
-      );
-      return result;
-    });
-  });
-
-const completeProcessedEvent = <
-  S extends { readonly _tag: string },
-  E extends { readonly _tag: string },
-  R,
->(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  machine: Machine<S, E, R, any, any, any, any>,
-  currentState: S,
-  result: ExecutedTransition<S, E>,
-  stateScopeRef: { current: Scope.Closeable },
-  hooks?: ProcessEventHooks<S, E>,
-):
-  | ProcessEventResult<S, E>
-  | Effect.Effect<ProcessEventResult<S, E>, never, Exclude<R, Scope.Scope>> => {
-  if (!result.transitioned) {
-    return {
-      newState: currentState,
-      previousState: currentState,
-      transitioned: false,
-      lifecycleRan: false,
-      isFinal: false,
-      hasReply: false,
-      deferReply: false,
-      reply: undefined,
-      postponed: false,
-      transitions: [],
-    };
-  }
-
-  const newState = result.newState;
-  const runLifecycle = newState._tag !== currentState._tag || result.reenter;
-  const processed: ProcessEventResult<S, E> = {
-    newState,
-    previousState: currentState,
-    transitioned: true,
-    lifecycleRan: runLifecycle,
-    isFinal: machine._isFinal(newState._tag),
-    hasReply: result.hasReply,
-    deferReply: result.deferReply,
-    reply: result.reply,
-    postponed: false,
-    transitions: result.steps,
-  };
-  const observeTransitions = hooks?.onTransition;
-  if (!runLifecycle) {
-    if (observeTransitions === undefined || result.steps.length === 0) return processed;
-    return Effect.forEach(
-      result.steps,
-      (step) => observeTransitions(step.previousState, step.newState, step.event),
-      { discard: true },
-    ).pipe(Effect.as(processed));
-  }
-
-  return Effect.gen(function* () {
-    // Close old state scope (interrupts spawn fibers)
-    yield* Scope.close(stateScopeRef.current, Exit.void);
-
-    // Create new state scope
-    stateScopeRef.current = yield* Scope.make();
-
-    // Hook: transition complete (before spawn effects)
-    if (observeTransitions !== undefined) {
-      yield* Effect.forEach(
-        result.steps,
-        (step) => observeTransitions(step.previousState, step.newState, step.event),
-        { discard: true },
-      );
-    }
-
-    return processed;
-  });
+): ProcessEventResult<S, E> | Effect.Effect<ProcessEventResult<S, E>> => {
+  const first = executeTransitionCandidatesImmediate(
+    previousState,
+    event,
+    machine._findTransitions(previousState._tag, event._tag),
+    hooks,
+  );
+  if (!isEffect(first)) return settle(machine, previousState, event, hooks, first, 0);
+  if (isDefect(first)) return first;
+  return settleFirst(machine, previousState, event, hooks, first);
 };
 
-/** @internal */
+/** `settle` after a transition that is an Effect. */
+const settleFirst = <S extends { readonly _tag: string }, E extends { readonly _tag: string }, R>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  machine: Machine<S, E, R, any, any, any, any>,
+  previousState: S,
+  event: E,
+  hooks: ProcessEventHooks<S, E> | undefined,
+  first: Effect.Effect<ExecutedTransition<S, E>>,
+): Effect.Effect<ProcessEventResult<S, E>> =>
+  Effect.flatMap(first, (result) =>
+    toEffect(settle(machine, previousState, event, hooks, result, 0)),
+  );
+
+/** `stepImmediate` as an Effect. @internal */
+export const stepEffect = <
+  S extends { readonly _tag: string },
+  E extends { readonly _tag: string },
+  R,
+>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  machine: Machine<S, E, R, any, any, any, any>,
+  state: S,
+  event: E,
+): Effect.Effect<ProcessEventResult<S, E>> =>
+  Effect.suspend(() => toEffect(stepImmediate(machine, state, event)));
+
+/**
+ * The effects that an entered state starts. A final state owns none: the machine stops there.
+ *
+ * @internal
+ */
+export const entryEffects = <
+  S extends { readonly _tag: string },
+  E extends { readonly _tag: string },
+  R,
+>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  machine: Machine<S, E, R, any, any, any, any>,
+  state: S,
+): ReadonlyArray<SpawnEffect<S, E, R>> => {
+  if (machine._isFinal(state._tag)) return [];
+  return machine._findSpawnEffects(state._tag);
+};
+
+/**
+ * Step a live actor: take the step, replace the state scope when the step entered a state, and
+ * report to the hooks. The caller starts the effects of the new state.
+ *
+ * @internal
+ */
 export const processEventCoreImmediate = <
   S extends { readonly _tag: string },
   E extends { readonly _tag: string },
@@ -513,68 +459,52 @@ export const processEventCoreImmediate = <
   event: E,
   stateScopeRef: { current: Scope.Closeable },
   hooks?: ProcessEventHooks<S, E>,
-) => {
-  const execution = executeTransitionImmediate(machine, currentState, event, hooks);
-  const complete = (result: ExecutedTransition<S, E>) => {
-    const immediateCandidates = machine._findImmediateTransitions(result.newState._tag);
-    if (immediateCandidates.length === 0) {
-      return completeProcessedEvent(machine, currentState, result, stateScopeRef, hooks);
-    }
+): ProcessEventResult<S, E> | Effect.Effect<ProcessEventResult<S, E>> => {
+  const step = stepImmediate(machine, currentState, event, hooks);
+  if (isEffect(step)) return finishLater(step, currentState, event, stateScopeRef, hooks);
+  return finishStep(step, stateScopeRef, hooks);
+};
 
-    return Effect.gen(function* () {
-      const steps = [...result.steps];
-      let stableState = result.newState;
-      let lifecycleRequired = result.reenter || stableState._tag !== currentState._tag;
-      let depth = 0;
+const finishStep = <S, E>(
+  step: ProcessEventResult<S, E>,
+  stateScopeRef: { current: Scope.Closeable },
+  hooks: ProcessEventHooks<S, E> | undefined,
+): ProcessEventResult<S, E> | Effect.Effect<ProcessEventResult<S, E>> => {
+  if (!step.transitioned) return step;
+  // An update inside one state that nobody observes needs nothing more.
+  if (!step.lifecycleRan && hooks?.onTransition === undefined) return step;
+  return applyStep(step, stateScopeRef, hooks);
+};
 
-      while (true) {
-        const candidates = machine._findImmediateTransitions(stableState._tag);
-        if (candidates.length === 0) break;
-        depth += 1;
-        if (depth > 100) {
-          return yield* Effect.die(
-            new Error("Immediate transition limit exceeded. Check for an eventless loop."),
-          );
-        }
-        const immediate = executeTransitionCandidatesImmediate(
-          stableState,
-          event,
-          candidates,
-          hooks,
-        );
-        let next: ExecutedTransition<S, E>;
-        if (isEffect(immediate)) {
-          next = yield* immediate;
-        } else {
-          next = immediate;
-        }
-        if (!next.transitioned) break;
-        if (next.reenter || next.newState._tag !== stableState._tag) lifecycleRequired = true;
-        steps.push(...next.steps);
-        stableState = next.newState;
-      }
+const applyStep = Effect.fnUntraced(function* <S, E>(
+  step: ProcessEventResult<S, E>,
+  stateScopeRef: { current: Scope.Closeable },
+  hooks: ProcessEventHooks<S, E> | undefined,
+) {
+  if (step.lifecycleRan) {
+    // Close the old state scope (interrupts spawn fibers), then make a new one.
+    yield* Scope.close(stateScopeRef.current, Exit.void);
+    stateScopeRef.current = yield* Scope.make();
+  }
+  const observe = hooks?.onTransition;
+  if (observe !== undefined) {
+    yield* Effect.forEach(
+      step.transitions,
+      (transition) => observe(transition.previousState, transition.newState, transition.event),
+      { discard: true },
+    );
+  }
+  return step;
+});
 
-      const processed = completeProcessedEvent(
-        machine,
-        currentState,
-        {
-          ...result,
-          newState: stableState,
-          transitioned: steps.length > 0,
-          reenter: lifecycleRequired,
-          transition: steps.at(-1)?.transition,
-          steps,
-        },
-        stateScopeRef,
-        hooks,
-      );
-      if (isEffect(processed)) return yield* processed;
-      return processed;
-    });
-  };
-  if (!isEffect(execution)) return complete(execution);
-
-  return execution.pipe(
+const finishLater = <S, E>(
+  step: Effect.Effect<ProcessEventResult<S, E>>,
+  currentState: S,
+  event: E,
+  stateScopeRef: { current: Scope.Closeable },
+  hooks: ProcessEventHooks<S, E> | undefined,
+): Effect.Effect<ProcessEventResult<S, E>> =>
+  step.pipe(
     Effect.catchCause((cause) => {
       if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
       const onError = hooks?.onError;
@@ -583,13 +513,8 @@ export const processEventCoreImmediate = <
         Effect.andThen(Effect.failCause(cause).pipe(Effect.orDie)),
       );
     }),
-    Effect.flatMap((result) => {
-      const processed = complete(result);
-      if (isEffect(processed)) return processed;
-      return Effect.succeed(processed);
-    }),
+    Effect.flatMap((result) => toEffect(finishStep(result, stateScopeRef, hooks))),
   );
-};
 
 /**
  * Run spawn effects for a state (forked into state scope, auto-cancelled on state exit).
@@ -613,7 +538,7 @@ export const runSpawnEffects = Effect.fn("effect-machine.runSpawnEffects")(funct
   onSpawnDefect?: (cause: Cause.Cause<unknown>) => Effect.Effect<void>,
   generation = 0,
 ) {
-  const spawnEffects = machine._findSpawnEffects(state._tag);
+  const spawnEffects = entryEffects(machine, state);
   if (spawnEffects.length === 0) return;
   // What these effects send belongs to this entry of the state.
   const entrySelf = self._forEntry?.(stateScope) ?? self;
