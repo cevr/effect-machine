@@ -77,7 +77,9 @@ const program = Effect.scoped(
 
 An empty variant is a value such as `DownloadState.Idle`. A non-empty variant is a constructor such as `DownloadState.Downloading({ url })`.
 
-`State.with(source, fields)` copies matching fields into the target variant. It prevents manual context spreading across different states.
+`State.Variant.with(source, fields)` copies matching fields into the target variant. It prevents manual context spreading across different states.
+
+The source must be a state of the same schema. The compiler requires each field of the target from the source, with the right type, or from `fields`. To start from other data, call the constructor: `DownloadState.Downloading({ url })`. Call `with` on one variant, not on a choice of two: write `failed ? State.A.with(state, fields) : State.B.with(state, fields)`, because TypeScript cannot call a union of generic functions.
 
 ## Effect is the composition layer
 

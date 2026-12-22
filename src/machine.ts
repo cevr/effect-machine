@@ -43,6 +43,7 @@ import type {
   TaggedOrConstructor,
   BrandedState,
   BrandedEvent,
+  SchemaIdBrand,
   ExtractReply,
 } from "./internal/brands.js";
 import { getReplySchemas } from "./schema.js";
@@ -412,6 +413,16 @@ const emitTaskInspection = <S extends { readonly _tag: string }>(input: {
 // MakeConfig
 // ============================================================================
 
+/** A state of the schema `SD`, as `State.Variant.with` accepts it. */
+type StateOf<SD extends Record<string, Schema.Struct.Fields>> = VariantsUnion<SD> &
+  BrandedState &
+  SchemaIdBrand<SD>;
+
+/** An event of the schema `ED`. */
+type EventOf<ED extends Record<string, Schema.Struct.Fields>> = VariantsUnion<ED> &
+  BrandedEvent &
+  SchemaIdBrand<ED>;
+
 export interface MakeConfig<
   SD extends Record<string, Schema.Struct.Fields>,
   ED extends Record<string, Schema.Struct.Fields>,
@@ -508,13 +519,13 @@ export class Machine<
 
   // ---- on ----
 
-  from<NS extends VariantsUnion<_SD> & BrandedState, R1>(
+  from<NS extends StateOf<_SD>, R1>(
     state: TaggedOrConstructor<NS>,
     build: (
       scope: TransitionScope<State, Event, R, _SD, _ED, NS, Input, Output>,
     ) => TransitionScope<State, Event, R, _SD, _ED, NS, Input, Output, R1>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
-  from<NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>, R1>(
+  from<NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>, R1>(
     states: NS,
     build: (
       scope: TransitionScope<
@@ -523,9 +534,7 @@ export class Machine<
         R,
         _SD,
         _ED,
-        NS[number] extends TaggedOrConstructor<infer S extends VariantsUnion<_SD> & BrandedState>
-          ? S
-          : never,
+        NS[number] extends TaggedOrConstructor<infer S extends StateOf<_SD>> ? S : never,
         Input,
         Output
       >,
@@ -535,9 +544,7 @@ export class Machine<
       R,
       _SD,
       _ED,
-      NS[number] extends TaggedOrConstructor<infer S extends VariantsUnion<_SD> & BrandedState>
-        ? S
-        : never,
+      NS[number] extends TaggedOrConstructor<infer S extends StateOf<_SD>> ? S : never,
       Input,
       Output,
       R1
@@ -545,30 +552,11 @@ export class Machine<
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   from(
     stateOrStates:
-      | TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>
-      | ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>,
+      | TaggedOrConstructor<StateOf<_SD>>
+      | ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
     build: (
-      scope: TransitionScope<
-        State,
-        Event,
-        R,
-        _SD,
-        _ED,
-        VariantsUnion<_SD> & BrandedState,
-        Input,
-        Output
-      >,
-    ) => TransitionScope<
-      State,
-      Event,
-      R,
-      _SD,
-      _ED,
-      VariantsUnion<_SD> & BrandedState,
-      Input,
-      Output,
-      unknown
-    >,
+      scope: TransitionScope<State, Event, R, _SD, _ED, StateOf<_SD>, Input, Output>,
+    ) => TransitionScope<State, Event, R, _SD, _ED, StateOf<_SD>, Input, Output, unknown>,
   ) {
     const states = toReadonlyArray(stateOrStates);
     build(new TransitionScope(this, states));
@@ -577,9 +565,9 @@ export class Machine<
 
   /** @internal */
   scopeTransition<
-    NS extends VariantsUnion<_SD> & BrandedState,
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
+    NS extends StateOf<_SD>,
+    NE extends EventOf<_ED>,
+    RS extends StateOf<_SD>,
     R1,
     RG = never,
   >(
@@ -602,21 +590,16 @@ export class Machine<
   }
 
   /** Register transition for a single state */
-  on<
-    NS extends VariantsUnion<_SD> & BrandedState,
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
-    R1 = never,
-  >(
+  on<NS extends StateOf<_SD>, NE extends EventOf<_ED>, RS extends StateOf<_SD>, R1 = never>(
     state: TaggedOrConstructor<NS>,
     event: TaggedOrConstructor<NE>,
     handler: TransitionHandler<NS, NE, RS, R1, ExtractReply<NE>>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Register transition for multiple states (handler receives union of state types) */
   on<
-    NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>,
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
+    NE extends EventOf<_ED>,
+    RS extends StateOf<_SD>,
     R1 = never,
   >(
     states: NS,
@@ -647,9 +630,9 @@ export class Machine<
 
   /** Register a conditional transition for a single state. */
   when<
-    NS extends VariantsUnion<_SD> & BrandedState,
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
+    NS extends StateOf<_SD>,
+    NE extends EventOf<_ED>,
+    RS extends StateOf<_SD>,
     RG = never,
     R1 = never,
   >(
@@ -660,9 +643,9 @@ export class Machine<
   ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
   /** Register a conditional transition for multiple states. */
   when<
-    NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>,
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
+    NE extends EventOf<_ED>,
+    RS extends StateOf<_SD>,
     RG = never,
     R1 = never,
   >(
@@ -699,21 +682,16 @@ export class Machine<
    * Use this to restart timers, re-run spawned effects, or reset state-scoped effects.
    */
   /** Single state */
-  reenter<
-    NS extends VariantsUnion<_SD> & BrandedState,
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
-    R1 = never,
-  >(
+  reenter<NS extends StateOf<_SD>, NE extends EventOf<_ED>, RS extends StateOf<_SD>, R1 = never>(
     state: TaggedOrConstructor<NS>,
     event: TaggedOrConstructor<NE>,
     handler: TransitionHandler<NS, NE, RS, R1, ExtractReply<NE>>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Multiple states */
   reenter<
-    NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>,
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
+    NE extends EventOf<_ED>,
+    RS extends StateOf<_SD>,
     R1 = never,
   >(
     states: NS,
@@ -747,9 +725,9 @@ export class Machine<
 
   /** Register a conditional reenter transition for a single state. */
   reenterWhen<
-    NS extends VariantsUnion<_SD> & BrandedState,
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
+    NS extends StateOf<_SD>,
+    NE extends EventOf<_ED>,
+    RS extends StateOf<_SD>,
     RG = never,
     R1 = never,
   >(
@@ -760,9 +738,9 @@ export class Machine<
   ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
   /** Register a conditional reenter transition for multiple states. */
   reenterWhen<
-    NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>,
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
+    NE extends EventOf<_ED>,
+    RS extends StateOf<_SD>,
     RG = never,
     R1 = never,
   >(
@@ -798,13 +776,9 @@ export class Machine<
    * Register a wildcard transition that fires from any state when no specific transition matches.
    * Specific `.on()` transitions always take priority over `.onAny()`.
    */
-  onAny<
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
-    R1 = never,
-  >(
+  onAny<NE extends EventOf<_ED>, RS extends StateOf<_SD>, R1 = never>(
     event: TaggedOrConstructor<NE>,
-    handler: TransitionHandler<VariantsUnion<_SD> & BrandedState, NE, RS, R1>,
+    handler: TransitionHandler<StateOf<_SD>, NE, RS, R1>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output> {
     const eventTag = getTag(event);
     const transition: Transition<State, Event, never> = {
@@ -818,15 +792,10 @@ export class Machine<
   }
 
   /** Register a conditional wildcard transition. */
-  whenAny<
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
-    RG = never,
-    R1 = never,
-  >(
+  whenAny<NE extends EventOf<_ED>, RS extends StateOf<_SD>, RG = never, R1 = never>(
     event: TaggedOrConstructor<NE>,
-    predicate: GuardPredicate<VariantsUnion<_SD> & BrandedState, NE, RG>,
-    handler: TransitionHandler<VariantsUnion<_SD> & BrandedState, NE, RS, R1>,
+    predicate: GuardPredicate<StateOf<_SD>, NE, RG>,
+    handler: TransitionHandler<StateOf<_SD>, NE, RS, R1>,
   ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output> {
     const eventTag = getTag(event);
     const transition: Transition<State, Event, never> = {
@@ -870,23 +839,19 @@ export class Machine<
    * Register an eventless transition. The actor runs immediate transitions until stable.
    * UI observers see only the stable state.
    */
-  immediate<
-    NS extends VariantsUnion<_SD> & BrandedState,
-    RS extends VariantsUnion<_SD> & BrandedState,
-    R1 = never,
-  >(
+  immediate<NS extends StateOf<_SD>, RS extends StateOf<_SD>, R1 = never>(
     state: TaggedOrConstructor<NS>,
-    handler: TransitionHandler<NS, VariantsUnion<_ED> & BrandedEvent, RS, R1>,
+    handler: TransitionHandler<NS, EventOf<_ED>, RS, R1>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   immediate<
-    NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>,
-    RS extends VariantsUnion<_SD> & BrandedState,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
+    RS extends StateOf<_SD>,
     R1 = never,
   >(
     states: NS,
     handler: TransitionHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
-      VariantsUnion<_ED> & BrandedEvent,
+      EventOf<_ED>,
       RS,
       R1
     >,
@@ -909,32 +874,27 @@ export class Machine<
   /* eslint-enable @typescript-eslint/no-explicit-any */
 
   /** Register a conditional eventless transition for a single state. */
-  immediateWhen<
-    NS extends VariantsUnion<_SD> & BrandedState,
-    RS extends VariantsUnion<_SD> & BrandedState,
-    RG = never,
-    R1 = never,
-  >(
+  immediateWhen<NS extends StateOf<_SD>, RS extends StateOf<_SD>, RG = never, R1 = never>(
     state: TaggedOrConstructor<NS>,
-    predicate: GuardPredicate<NS, VariantsUnion<_ED> & BrandedEvent, RG>,
-    handler: TransitionHandler<NS, VariantsUnion<_ED> & BrandedEvent, RS, R1>,
+    predicate: GuardPredicate<NS, EventOf<_ED>, RG>,
+    handler: TransitionHandler<NS, EventOf<_ED>, RS, R1>,
   ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
   /** Register a conditional eventless transition for multiple states. */
   immediateWhen<
-    NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>,
-    RS extends VariantsUnion<_SD> & BrandedState,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
+    RS extends StateOf<_SD>,
     RG = never,
     R1 = never,
   >(
     states: NS,
     predicate: GuardPredicate<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
-      VariantsUnion<_ED> & BrandedEvent,
+      EventOf<_ED>,
       RG
     >,
     handler: TransitionHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
-      VariantsUnion<_ED> & BrandedEvent,
+      EventOf<_ED>,
       RS,
       R1
     >,
@@ -976,17 +936,17 @@ export class Machine<
    * handler or an inline arrow, which have no function name.
    */
   /** Single state */
-  spawn<NS extends VariantsUnion<_SD> & BrandedState, R1>(
+  spawn<NS extends StateOf<_SD>, R1>(
     state: TaggedOrConstructor<NS>,
-    handler: StateEffectHandler<NS, VariantsUnion<_ED> & BrandedEvent, Scope.Scope | R1>,
+    handler: StateEffectHandler<NS, EventOf<_ED>, Scope.Scope | R1>,
     options?: SpawnEffectOptions,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Multiple states */
-  spawn<NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>, R1>(
+  spawn<NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>, R1>(
     states: NS,
     handler: StateEffectHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
-      VariantsUnion<_ED> & BrandedEvent,
+      EventOf<_ED>,
       Scope.Scope | R1
     >,
     options?: SpawnEffectOptions,
@@ -1162,151 +1122,89 @@ export class Machine<
    * one-state group comes last, so a missing handler reports against the run.
    */
   task<
-    NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
     A,
     E1,
     R1,
-    ES extends VariantsUnion<_ED> & BrandedEvent,
-    EF extends VariantsUnion<_ED> & BrandedEvent,
+    ES extends EventOf<_ED>,
+    EF extends EventOf<_ED>,
   >(
     states: NS,
     run: (
-      ctx: StateHandlerContext<StatesOf<NS>, VariantsUnion<_ED> & BrandedEvent>,
+      ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
     ) => Effect.Effect<A, E1, Scope.Scope | R1>,
-    options: TaskOptionsWith<
-      StatesOf<NS>,
-      VariantsUnion<_ED> & BrandedEvent,
-      A,
-      E1,
-      ES,
-      EF,
-      "onSuccess" | "onFailure"
-    >,
+    options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, E1, ES, EF, "onSuccess" | "onFailure">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Several states; the run cannot fail: `onSuccess` is required. */
   task<
-    NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
     A,
     R1,
-    ES extends VariantsUnion<_ED> & BrandedEvent,
-    EF extends VariantsUnion<_ED> & BrandedEvent,
+    ES extends EventOf<_ED>,
+    EF extends EventOf<_ED>,
   >(
     states: NS,
     run: (
-      ctx: StateHandlerContext<StatesOf<NS>, VariantsUnion<_ED> & BrandedEvent>,
+      ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
     ) => Effect.Effect<A, never, Scope.Scope | R1>,
-    options: TaskOptionsWith<
-      StatesOf<NS>,
-      VariantsUnion<_ED> & BrandedEvent,
-      A,
-      never,
-      ES,
-      EF,
-      "onSuccess"
-    >,
+    options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, never, ES, EF, "onSuccess">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Several states; the run succeeds with an event and can fail: `onFailure` is required. */
   task<
-    NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
     A,
     E1,
     R1,
-    ES extends VariantsUnion<_ED> & BrandedEvent,
-    EF extends VariantsUnion<_ED> & BrandedEvent,
+    ES extends EventOf<_ED>,
+    EF extends EventOf<_ED>,
   >(
     states: NS,
     run: (
-      ctx: StateHandlerContext<StatesOf<NS>, VariantsUnion<_ED> & BrandedEvent>,
-    ) => EventRun<A, E1, Scope.Scope | R1, VariantsUnion<_ED> & BrandedEvent>,
-    options: TaskOptionsWith<
-      StatesOf<NS>,
-      VariantsUnion<_ED> & BrandedEvent,
-      A,
-      E1,
-      ES,
-      EF,
-      "onFailure"
-    >,
+      ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
+    ) => EventRun<A, E1, Scope.Scope | R1, EventOf<_ED>>,
+    options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, E1, ES, EF, "onFailure">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** Several states; the run succeeds with an event and cannot fail: no handler is required. */
   task<
-    NS extends ReadonlyArray<TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateOf<_SD>>>,
     A,
     R1,
-    ES extends VariantsUnion<_ED> & BrandedEvent,
-    EF extends VariantsUnion<_ED> & BrandedEvent,
+    ES extends EventOf<_ED>,
+    EF extends EventOf<_ED>,
   >(
     states: NS,
     run: (
-      ctx: StateHandlerContext<StatesOf<NS>, VariantsUnion<_ED> & BrandedEvent>,
-    ) => EventRun<A, never, Scope.Scope | R1, VariantsUnion<_ED> & BrandedEvent>,
-    options: TaskOptions<StatesOf<NS>, VariantsUnion<_ED> & BrandedEvent, A, never, ES, EF>,
+      ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
+    ) => EventRun<A, never, Scope.Scope | R1, EventOf<_ED>>,
+    options: TaskOptions<StatesOf<NS>, EventOf<_ED>, A, never, ES, EF>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** One state; the run can fail and succeeds with any value: both handlers are required. */
-  task<
-    NS extends VariantsUnion<_SD> & BrandedState,
-    A,
-    E1,
-    R1,
-    ES extends VariantsUnion<_ED> & BrandedEvent,
-    EF extends VariantsUnion<_ED> & BrandedEvent,
-  >(
+  task<NS extends StateOf<_SD>, A, E1, R1, ES extends EventOf<_ED>, EF extends EventOf<_ED>>(
     state: TaggedOrConstructor<NS>,
-    run: (
-      ctx: StateHandlerContext<NS, VariantsUnion<_ED> & BrandedEvent>,
-    ) => Effect.Effect<A, E1, Scope.Scope | R1>,
-    options: TaskOptionsWith<
-      NS,
-      VariantsUnion<_ED> & BrandedEvent,
-      A,
-      E1,
-      ES,
-      EF,
-      "onSuccess" | "onFailure"
-    >,
+    run: (ctx: StateHandlerContext<NS, EventOf<_ED>>) => Effect.Effect<A, E1, Scope.Scope | R1>,
+    options: TaskOptionsWith<NS, EventOf<_ED>, A, E1, ES, EF, "onSuccess" | "onFailure">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** One state; the run cannot fail: `onSuccess` is required. */
-  task<
-    NS extends VariantsUnion<_SD> & BrandedState,
-    A,
-    R1,
-    ES extends VariantsUnion<_ED> & BrandedEvent,
-    EF extends VariantsUnion<_ED> & BrandedEvent,
-  >(
+  task<NS extends StateOf<_SD>, A, R1, ES extends EventOf<_ED>, EF extends EventOf<_ED>>(
     state: TaggedOrConstructor<NS>,
-    run: (
-      ctx: StateHandlerContext<NS, VariantsUnion<_ED> & BrandedEvent>,
-    ) => Effect.Effect<A, never, Scope.Scope | R1>,
-    options: TaskOptionsWith<NS, VariantsUnion<_ED> & BrandedEvent, A, never, ES, EF, "onSuccess">,
+    run: (ctx: StateHandlerContext<NS, EventOf<_ED>>) => Effect.Effect<A, never, Scope.Scope | R1>,
+    options: TaskOptionsWith<NS, EventOf<_ED>, A, never, ES, EF, "onSuccess">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** One state; the run succeeds with an event and can fail: `onFailure` is required. */
-  task<
-    NS extends VariantsUnion<_SD> & BrandedState,
-    A,
-    E1,
-    R1,
-    ES extends VariantsUnion<_ED> & BrandedEvent,
-    EF extends VariantsUnion<_ED> & BrandedEvent,
-  >(
+  task<NS extends StateOf<_SD>, A, E1, R1, ES extends EventOf<_ED>, EF extends EventOf<_ED>>(
     state: TaggedOrConstructor<NS>,
     run: (
-      ctx: StateHandlerContext<NS, VariantsUnion<_ED> & BrandedEvent>,
-    ) => EventRun<A, E1, Scope.Scope | R1, VariantsUnion<_ED> & BrandedEvent>,
-    options: TaskOptionsWith<NS, VariantsUnion<_ED> & BrandedEvent, A, E1, ES, EF, "onFailure">,
+      ctx: StateHandlerContext<NS, EventOf<_ED>>,
+    ) => EventRun<A, E1, Scope.Scope | R1, EventOf<_ED>>,
+    options: TaskOptionsWith<NS, EventOf<_ED>, A, E1, ES, EF, "onFailure">,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /** One state; the run succeeds with an event and cannot fail: no handler is required. */
-  task<
-    NS extends VariantsUnion<_SD> & BrandedState,
-    A,
-    R1,
-    ES extends VariantsUnion<_ED> & BrandedEvent,
-    EF extends VariantsUnion<_ED> & BrandedEvent,
-  >(
+  task<NS extends StateOf<_SD>, A, R1, ES extends EventOf<_ED>, EF extends EventOf<_ED>>(
     state: TaggedOrConstructor<NS>,
     run: (
-      ctx: StateHandlerContext<NS, VariantsUnion<_ED> & BrandedEvent>,
-    ) => EventRun<A, never, Scope.Scope | R1, VariantsUnion<_ED> & BrandedEvent>,
-    options: TaskOptions<NS, VariantsUnion<_ED> & BrandedEvent, A, never, ES, EF>,
+      ctx: StateHandlerContext<NS, EventOf<_ED>>,
+    ) => EventRun<A, never, Scope.Scope | R1, EventOf<_ED>>,
+    options: TaskOptions<NS, EventOf<_ED>, A, never, ES, EF>,
   ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
   /* eslint-disable @typescript-eslint/no-explicit-any -- overload implementation */
   task(
@@ -1440,9 +1338,9 @@ export class Machine<
    *   })
    * ```
    */
-  timeout<NS extends VariantsUnion<_SD> & BrandedState>(
+  timeout<NS extends StateOf<_SD>>(
     state: TaggedOrConstructor<NS>,
-    config: TimeoutConfig<NS, VariantsUnion<_ED> & BrandedEvent>,
+    config: TimeoutConfig<NS, EventOf<_ED>>,
   ): Machine<State, Event, R, _SD, _ED, Input, Output> {
     const stateTag = getTag(state);
     const duration = config.duration;
@@ -1451,18 +1349,16 @@ export class Machine<
       if (isStateResolver(duration)) return duration(currentState);
       return duration;
     };
-    const resolveEvent = (currentState: NS): VariantsUnion<_ED> & BrandedEvent => {
+    const resolveEvent = (currentState: NS): EventOf<_ED> => {
       if (isStateResolver(event)) return event(currentState);
       return event;
     };
 
     return this.registerTask(
       state,
-      (ctx: StateHandlerContext<NS, VariantsUnion<_ED> & BrandedEvent>) =>
-        Effect.sleep(resolveDuration(ctx.state)),
+      (ctx: StateHandlerContext<NS, EventOf<_ED>>) => Effect.sleep(resolveDuration(ctx.state)),
       {
-        onSuccess: (_: void, ctx: StateHandlerContext<NS, VariantsUnion<_ED> & BrandedEvent>) =>
-          resolveEvent(ctx.state),
+        onSuccess: (_: void, ctx: StateHandlerContext<NS, EventOf<_ED>>) => resolveEvent(ctx.state),
         name: `$timeout:${stateTag}`,
       },
       "timeout",
@@ -1512,11 +1408,9 @@ export class Machine<
    *   .postpone(State.Connecting, [Event.Data, Event.Cmd]) // multiple events
    * ```
    */
-  postpone<NS extends VariantsUnion<_SD> & BrandedState>(
+  postpone<NS extends StateOf<_SD>>(
     state: TaggedOrConstructor<NS>,
-    events:
-      | TaggedOrConstructor<VariantsUnion<_ED> & BrandedEvent>
-      | ReadonlyArray<TaggedOrConstructor<VariantsUnion<_ED> & BrandedEvent>>,
+    events: TaggedOrConstructor<EventOf<_ED>> | ReadonlyArray<TaggedOrConstructor<EventOf<_ED>>>,
   ): Machine<State, Event, R, _SD, _ED, Input, Output> {
     const stateTag = getTag(state);
     const eventList = toReadonlyArray(events);
@@ -1529,14 +1423,14 @@ export class Machine<
 
   // ---- final ----
 
-  final<Tagged extends TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>>(
+  final<Tagged extends TaggedOrConstructor<StateOf<_SD>>>(
     state: Tagged,
   ): Machine<State, Event, R, _SD, _ED, Input, Output | TaggedValue<State, Tagged>>;
-  final<Tagged extends TaggedOrConstructor<VariantsUnion<_SD> & BrandedState>, O>(
+  final<Tagged extends TaggedOrConstructor<StateOf<_SD>>, O>(
     state: Tagged,
     output: (ctx: FinalContext<TaggedValue<State, Tagged>>) => O,
   ): Machine<State, Event, R, _SD, _ED, Input, Output | O>;
-  final<NS extends VariantsUnion<_SD> & BrandedState, O>(
+  final<NS extends StateOf<_SD>, O>(
     state: TaggedOrConstructor<NS>,
     output?: (ctx: FinalContext<NS>) => O,
   ): Machine<State, Event, R, _SD, _ED, Input, Output | NS | O> {
@@ -1592,7 +1486,7 @@ class TransitionScope<
   R,
   _SD extends Record<string, Schema.Struct.Fields>,
   _ED extends Record<string, Schema.Struct.Fields>,
-  SelectedState extends VariantsUnion<_SD> & BrandedState,
+  SelectedState extends StateOf<_SD>,
   Input,
   Output,
   RAdded = never,
@@ -1602,11 +1496,7 @@ class TransitionScope<
     private readonly states: ReadonlyArray<TaggedOrConstructor<SelectedState>>,
   ) {}
 
-  on<
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
-    R1 = never,
-  >(
+  on<NE extends EventOf<_ED>, RS extends StateOf<_SD>, R1 = never>(
     event: TaggedOrConstructor<NE>,
     handler: TransitionHandler<SelectedState, NE, RS, R1, ExtractReply<NE>>,
   ): TransitionScope<State, Event, R, _SD, _ED, SelectedState, Input, Output, RAdded | R1> {
@@ -1624,11 +1514,7 @@ class TransitionScope<
     >;
   }
 
-  reenter<
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
-    R1 = never,
-  >(
+  reenter<NE extends EventOf<_ED>, RS extends StateOf<_SD>, R1 = never>(
     event: TaggedOrConstructor<NE>,
     handler: TransitionHandler<SelectedState, NE, RS, R1, ExtractReply<NE>>,
   ): TransitionScope<State, Event, R, _SD, _ED, SelectedState, Input, Output, RAdded | R1> {
@@ -1646,12 +1532,7 @@ class TransitionScope<
     >;
   }
 
-  when<
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
-    RG = never,
-    R1 = never,
-  >(
+  when<NE extends EventOf<_ED>, RS extends StateOf<_SD>, RG = never, R1 = never>(
     event: TaggedOrConstructor<NE>,
     predicate: GuardPredicate<SelectedState, NE, RG>,
     handler: TransitionHandler<SelectedState, NE, RS, R1, ExtractReply<NE>>,
@@ -1670,12 +1551,7 @@ class TransitionScope<
     >;
   }
 
-  reenterWhen<
-    NE extends VariantsUnion<_ED> & BrandedEvent,
-    RS extends VariantsUnion<_SD> & BrandedState,
-    RG = never,
-    R1 = never,
-  >(
+  reenterWhen<NE extends EventOf<_ED>, RS extends StateOf<_SD>, RG = never, R1 = never>(
     event: TaggedOrConstructor<NE>,
     predicate: GuardPredicate<SelectedState, NE, RG>,
     handler: TransitionHandler<SelectedState, NE, RS, R1, ExtractReply<NE>>,
