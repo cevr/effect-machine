@@ -40,6 +40,7 @@ import type { ProcessEventHooks, ProcessEventResult } from "./internal/transitio
 import {
   ActorInspection,
   emitWithTimestamp,
+  isActive,
   makeInspectionDispatcher,
   makeInspectionHooks,
 } from "./internal/inspection.js";
@@ -546,9 +547,10 @@ const buildActorRefCore = <
     latestTransitionRef,
   } = cell;
   const send = (event: E) =>
-    Effect.gen(function* () {
+    Effect.suspend(() => {
       const runtime = runtimeRef.current;
-      if (runtime !== undefined) yield* runtime.send(event);
+      if (runtime === undefined) return Effect.void;
+      return runtime.send(event);
     });
 
   const stoppedCall = (event: E) =>
@@ -764,7 +766,7 @@ const buildActorRefCore = <
  * Resolve actor system from context, creating an implicit one if none exists.
  * @internal
  */
-const resolveActorSystem = Effect.fn("effect-machine.resolveActorSystem")(function* () {
+const resolveActorSystem = Effect.fnUntraced(function* () {
   const existingSystem = yield* Effect.serviceOption(ActorSystem);
   if (Option.isSome(existingSystem)) {
     return { system: existingSystem.value, implicitSystemScope: undefined };
@@ -1067,8 +1069,9 @@ export const createActor = Effect.fn("effect-machine.actor.spawn")(function* <
   /** Build lifecycle hooks for a generation */
   const buildRuntimeLifecycle = (runtimeGeneration: number): RuntimeLifecycleHooks<S, E> => {
     let stopEmitted = false;
-    const onEvent: RuntimeLifecycleHooks<S, E>["onEvent"] = (state, event) =>
-      emitWithTimestamp(inspectorValue, (timestamp) => ({
+    const onEvent: RuntimeLifecycleHooks<S, E>["onEvent"] = (state, event) => {
+      if (!isActive(inspectorValue)) return;
+      return emitWithTimestamp(inspectorValue, (timestamp) => ({
         type: "@machine.event",
         actorId: id,
         generation: runtimeGeneration,
@@ -1076,6 +1079,7 @@ export const createActor = Effect.fn("effect-machine.actor.spawn")(function* <
         event,
         timestamp,
       }));
+    };
     const onFinal: RuntimeLifecycleHooks<S, E>["onFinal"] = (state) =>
       Effect.gen(function* () {
         stopEmitted = true;
@@ -1089,22 +1093,23 @@ export const createActor = Effect.fn("effect-machine.actor.spawn")(function* <
       });
     return {
       onEvent,
-      onStateChange: (result, event) =>
-        Effect.gen(function* () {
-          const durability = lifecycle?.durability;
-          if (durability === undefined || !result.transitioned) return;
+      onStateChange: (result, event) => {
+        const durability = lifecycle?.durability;
+        if (durability === undefined || !result.transitioned) return;
+        return Effect.suspend(() => {
           const shouldPersist =
             durability.shouldSave === undefined ||
             durability.shouldSave(result.newState, result.previousState);
-          if (!shouldPersist) return;
-          yield* durability.save({
+          if (!shouldPersist) return Effect.void;
+          return durability.save({
             actorId: id,
             generation: runtimeGeneration,
             previousState: result.previousState,
             nextState: result.newState,
             event,
           });
-        }),
+        });
+      },
       onProcessed: (result, _event) => {
         if (!result.transitioned || transitionsPubSub.subscribers.size === 0) return;
         return Effect.forEach(
@@ -1407,7 +1412,7 @@ const notifySystemListeners = (listeners: Set<SystemEventListener>, event: Syste
   }
 };
 
-const make = Effect.fn("effect-machine.actorSystem.make")(function* () {
+const make = Effect.fnUntraced(function* () {
   // MutableHashMap for O(1) spawn/stop/get operations
   const actorsMap = MutableHashMap.empty<string, ActorRef<AnyState, unknown>>();
   const spawnGate = yield* Semaphore.make(1);

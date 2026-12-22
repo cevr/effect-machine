@@ -524,6 +524,36 @@ describe("Inspection", () => {
     });
   });
 
+  it.scopedLive("reports the defect of an effect that started before the inspector joined", () => {
+    const events: AnyInspectionEvent[] = [];
+
+    return Effect.gen(function* () {
+      const fail = yield* Deferred.make<void>();
+      const machine = Machine.make({
+        state: TestState,
+        event: TestEvent,
+        initial: TestState.Idle,
+      })
+        .on(TestState.Idle, TestEvent.Fetch, ({ event }) => TestState.Loading({ url: event.url }))
+        .spawn(TestState.Loading, () =>
+          Deferred.await(fail).pipe(Effect.andThen(Effect.die("boom"))),
+        );
+
+      const system = yield* makeSystem();
+      const actor = yield* system.spawn("late-defect", machine);
+      yield* actor.call(TestEvent.Fetch({ url: "https://example.com" }));
+
+      actor.system.inspect(collectingInspector(events));
+      yield* Deferred.succeed(fail, undefined);
+      yield* yieldFibers;
+
+      expect(events.find((event) => event.type === "@machine.error")).toMatchObject({
+        phase: "spawn",
+        error: expect.stringContaining("boom"),
+      });
+    });
+  });
+
   it.scopedLive("delivers nested actor events once and keeps actor inspection local", () => {
     const systemEvents: AnyInspectionEvent[] = [];
     const parentEvents: AnyInspectionEvent[] = [];

@@ -1,5 +1,5 @@
 // @effect-diagnostics strictEffectProvide:off - tests are entry points
-import { Effect, Schema } from "effect";
+import { Cause, Effect, Exit, Schema } from "effect";
 
 import { ActorSystemDefault, ActorSystemService, Machine, State, Event } from "../src/index.js";
 import { describe, expect, it, yieldFibers } from "effect-bun-test";
@@ -57,6 +57,20 @@ describe("ActorRef.call", () => {
       if (state._tag === "Active") {
         expect(state.value).toBe(42);
       }
+    }).pipe(Effect.provide(ActorSystemDefault)),
+  );
+
+  it.scopedLive("fails with the defect of the handler", () =>
+    Effect.gen(function* () {
+      const machine = createMachine().on(TestState.Idle, TestEvent.Unknown, () =>
+        Effect.die("boom"),
+      );
+      const system = yield* ActorSystemService;
+      const actor = yield* system.spawn("call-defect", machine);
+
+      const exit = yield* Effect.exit(actor.call(TestEvent.Unknown));
+
+      expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain("boom");
     }).pipe(Effect.provide(ActorSystemDefault)),
   );
 

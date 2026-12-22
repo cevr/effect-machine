@@ -60,13 +60,23 @@ export const makeInspectionDispatcher = <S extends Tagged, E extends Tagged>(
  * Emit an inspection event with timestamp from Clock.
  * @internal
  */
-export const emitWithTimestamp = Effect.fn("effect-machine.emitWithTimestamp")(function* <S, E>(
+export const emitWithTimestamp = <S, E>(
   inspector: InspectorService<S, E> | undefined,
   makeEvent: (timestamp: number) => InspectionEvent<S, E>,
+): Effect.Effect<void> => {
+  // Checked before the traced function: a span for each event that nobody reads is costly.
+  if (inspector === undefined || !isActive(inspector)) return Effect.void;
+  return emitActive(inspector, makeEvent);
+};
+
+/** Whether anybody reads the events of this inspector now. */
+export const isActive = <S, E>(inspector: InspectorService<S, E>): boolean =>
+  inspectorActivity.get(inspector)?.() !== false;
+
+const emitActive = Effect.fn("effect-machine.emitWithTimestamp")(function* <S, E>(
+  inspector: InspectorService<S, E>,
+  makeEvent: (timestamp: number) => InspectionEvent<S, E>,
 ) {
-  if (inspector === undefined || inspectorActivity.get(inspector)?.() === false) {
-    return;
-  }
   const timestamp = yield* Clock.currentTimeMillis;
   const event = makeEvent(timestamp);
   yield* runInspector(inspector, event);
@@ -79,6 +89,7 @@ export const makeInspectionHooks = <S, E>(
   inspector: InspectorService<S, E>,
   getGeneration: () => number = () => 0,
 ): ProcessEventHooks<S, E> => ({
+  isObserved: () => isActive(inspector),
   onGuard: (evaluation) =>
     emitWithTimestamp(inspector, (timestamp) => ({
       type: "@machine.guard",

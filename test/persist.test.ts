@@ -9,7 +9,7 @@
  * - supervision restart re-loads via recovery
  * - hydrate overrides recovery
  */
-import { Duration, Effect, Option, Ref, Schema } from "effect";
+import { Deferred, Duration, Effect, Fiber, Option, Ref, Schema } from "effect";
 import { Machine, State, Event } from "../src/index.js";
 import { Supervision } from "../src/supervision.js";
 import { describe, expect, it, yieldFibers } from "effect-bun-test";
@@ -71,6 +71,24 @@ describe("Machine.spawn with lifecycle", () => {
 
       const state = yield* actor.snapshot;
       expect(state._tag).toBe("Idle");
+      yield* actor.stop;
+    }),
+  );
+
+  it.scopedLive("call answers only after durability.save()", () =>
+    Effect.gen(function* () {
+      const saved = yield* Deferred.make<void>();
+      const actor = yield* Machine.spawn(machine, {
+        lifecycle: { durability: { save: () => Deferred.await(saved) } },
+      });
+      yield* actor.start;
+
+      const call = yield* Effect.forkChild(actor.call(PEvent.Activate({ count: 1 })));
+      yield* yieldFibers;
+      expect(call.pollUnsafe()).toBeUndefined();
+
+      yield* Deferred.succeed(saved, undefined);
+      expect((yield* Fiber.join(call)).newState._tag).toBe("Active");
       yield* actor.stop;
     }),
   );

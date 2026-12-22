@@ -199,6 +199,8 @@ const executeGuarded = <S extends { readonly _tag: string }, E extends { readonl
  * Optional hooks for event processing inspection/tracing.
  */
 export interface ProcessEventHooks<S, E> {
+  /** False when nobody reads the reports. The runtime then takes only the error hooks. */
+  readonly isObserved?: () => boolean;
   /** Called after each guard candidate is evaluated. */
   readonly onGuard?: (evaluation: GuardEvaluation<S, E>) => Effect.Effect<void>;
   /** Called before an accepted transition handler runs. */
@@ -554,7 +556,7 @@ const applyStep = Effect.fnUntraced(function* <S, E>(
   if (step.lifecycleRan) {
     // Close the old state scope (interrupts spawn fibers), then make a new one.
     yield* Scope.close(stateScopeRef.current, Exit.void);
-    stateScopeRef.current = yield* Scope.make();
+    stateScopeRef.current = Scope.makeUnsafe();
   }
   const observe = hooks?.onTransition;
   if (observe !== undefined) {
@@ -658,6 +660,18 @@ export const runSpawnEffects = Effect.fn("effect-machine.runSpawnEffects")(funct
     }
   }
 });
+
+/** Whether an entry of this state has anything to do: effects to start or a report to send. @internal */
+export const hasEntryWork = <
+  S extends { readonly _tag: string },
+  E extends { readonly _tag: string },
+  R,
+>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  machine: Machine<S, E, R, any, any, any, any>,
+  state: S,
+  hooks: ProcessEventHooks<S, E> | undefined,
+): boolean => hooks?.onSpawnEffect !== undefined || entryEffects(machine, state).length > 0;
 
 /** @internal */
 export const enterState = Effect.fn("effect-machine.enterState")(function* <
