@@ -1,5 +1,37 @@
 # Testing
 
+Start with the laws. They need one line for each machine, and they find the paths that nobody wrote down. Add a test for one path only when the path itself is the requirement.
+
+## Testing a machine
+
+```ts
+import { assertLaws } from "effect-machine/testing";
+
+it.effect("holds the laws of a machine", () =>
+  assertLaws(orderMachine, {
+    layer: OrderApiFake, // built two times per run: for the actor and for the model
+    events: [Event.Submit({ id: "1" }), Event.Cancel], // default: any event of the schema
+    waits: [2500], // the durations of the machine, in ms on the test clock
+    check: ({ states }) => expect(states.filter(isPaid).length).toBeLessThan(2), // your own rule
+  }),
+);
+```
+
+`assertLaws` sends generated events and waits to a live actor and compares each step with `Machine.step`. A failure names the law and prints a minimal script; paste its `run: { script, order }` into the options to replay it.
+
+- Laws: `step` (a handler reads outside state), `defect`, `immutable` (a state changed in place), `final`, `effects` (started again on re-entry), `leak` (a fiber outlives its state), `postpone`, `stale`, `rest` (endless events), `stuck` (no way out, not final).
+- `skip: ["leak"]` turns off a law that the machine breaks for a reason. `input` is needed when the machine has one.
+- The result has `unvisitedStates` and `untakenEvents`: assert on them, or a run that reaches little stays green.
+- Give events that lead somewhere (`events`), and all durations (`waits`). `runs` (100) and `maxLength` (50) set the effort.
+- `check` can return an Effect that reads the services of the actor, for example a fake that records calls.
+- `runs(machine, options)` is the generator, for `it.effect.prop`.
+
+Each run has its own test clock, its own services and its own order of ready fibers. Order 0 is the order of an app. The other orders are fixed shuffles, so a race between an event and a timer is found and can be replayed.
+
+The kit follows every fiber that a state effect starts, also a detached one. It counts a fiber as leaked when no other fiber is ready and the state was left.
+
+The kit cannot see work outside Effect, for example a `setInterval` or a listener on a real device. Put a fake in `layer` that counts its open listeners, and read it in `check`.
+
 ## Pure transition paths
 
 Use `simulate` for a complete event list:

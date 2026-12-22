@@ -225,6 +225,20 @@ Read [Persistence and supervision](./docs/persistence-and-supervision.md) and [I
 
 ## Testing
 
+Start with `assertLaws`. It sends generated events and waits to a live actor and checks the laws that every machine must hold: each step agrees with `Machine.step`, no fiber outlives its state, a re-entry starts the effects again, a postponed event arrives one time, and more. A failure prints a minimal script that breaks the law, ready to paste as a replay.
+
+```ts
+import { assertLaws } from "effect-machine/testing";
+
+it.effect("holds the laws of a machine", () =>
+  assertLaws(orderMachine, {
+    layer: OrderApiFake,
+    waits: [2500],
+    check: ({ states }) => expect(states.filter(isPaid).length).toBeLessThan(2), // your own rule
+  }),
+);
+```
+
 Use `simulate` or `createTestHarness` for transition paths. Spawn a real actor for tasks, services, resources, persistence, supervision, inspection, and actor topology.
 
 ```ts

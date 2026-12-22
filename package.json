@@ -27,6 +27,12 @@
         "types": "./dist/atom.d.ts",
         "default": "./dist/atom.js"
       }
+    },
+    "./testing": {
+      "import": {
+        "types": "./dist/testing/index.d.ts",
+        "default": "./dist/testing/index.js"
+      }
     }
   },
   "publishConfig": {

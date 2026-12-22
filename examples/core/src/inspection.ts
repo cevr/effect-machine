@@ -7,12 +7,12 @@ const AccessState = State({
 });
 type AccessState = typeof AccessState.Type;
 
-const AccessEvent = Event({
+export const AccessEvent = Event({
   EnterCode: { code: Schema.String },
 });
 type AccessEvent = typeof AccessEvent.Type;
 
-const accessMachine = Machine.make({
+export const accessMachine = Machine.make({
   state: AccessState,
   event: AccessEvent,
   initial: AccessState.Locked({ attempts: 0 }),

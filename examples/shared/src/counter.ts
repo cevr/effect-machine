@@ -18,7 +18,7 @@ export const CounterEvent = Event({
 });
 export type CounterEvent = typeof CounterEvent.Type;
 
-const counterMachine = Machine.make({
+export const counterMachine = Machine.make({
   state: CounterState,
   event: CounterEvent,
   initial: CounterState.Active({ count: 0, label: "Counter" }),

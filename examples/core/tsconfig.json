@@ -10,7 +10,8 @@
     "types": ["bun"],
     "paths": {
       "effect-machine": ["../../src/index.ts"],
-      "effect-machine/atom": ["../../src/atom.ts"]
+      "effect-machine/atom": ["../../src/atom.ts"],
+      "effect-machine/testing": ["../../src/testing/index.ts"]
     }
   },
   "include": ["src", "test"]

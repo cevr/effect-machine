@@ -1,7 +1,7 @@
 import { Context, Effect, Ref } from "effect";
 import { Event, Machine, State, Supervision } from "effect-machine";
 
-class AttemptCounter extends Context.Service<
+export class AttemptCounter extends Context.Service<
   AttemptCounter,
   { readonly next: Effect.Effect<number> }
 >()("effect-machine/examples/AttemptCounter") {}
@@ -9,7 +9,7 @@ class AttemptCounter extends Context.Service<
 const WorkerState = State({ Running: {}, Done: {} });
 const WorkerEvent = Event({ Complete: {} });
 
-const workerMachine = Machine.make({
+export const workerMachine = Machine.make({
   state: WorkerState,
   event: WorkerEvent,
   initial: WorkerState.Running,

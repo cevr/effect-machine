@@ -12,7 +12,7 @@ const DraftEvent = Event({
   Save: {},
 });
 
-const draftMachine = Machine.make({
+export const draftMachine = Machine.make({
   state: DraftState,
   event: DraftEvent,
   initial: DraftState.Editing({ text: "" }),
