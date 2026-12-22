@@ -95,7 +95,8 @@
         "src/internal/utils.ts",
         "src/machine.ts",
         "src/schema.ts",
-        "src/supervision.ts"
+        "src/supervision.ts",
+        "src/testing/laws.ts"
       ],
       "rules": {
         "effect/noAs": "off",

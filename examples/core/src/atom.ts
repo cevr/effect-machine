@@ -12,7 +12,7 @@ const ProfileEvent = Event({
   Visit: {},
 });
 
-const profileMachine = Machine.make({
+export const profileMachine = Machine.make({
   state: ProfileState,
   event: ProfileEvent,
   initial: ProfileState.Editing({ name: "Ada", visits: 0 }),

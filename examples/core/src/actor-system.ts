@@ -3,7 +3,7 @@ import { ActorSystemDefault, ActorSystemService, Event, Machine, State } from "e
 
 const MenuState = State({ Browsing: {}, Closed: {} });
 const MenuEvent = Event({ Close: {} });
-const menuMachine = Machine.make({
+export const menuMachine = Machine.make({
   state: MenuState,
   event: MenuEvent,
   initial: MenuState.Browsing,

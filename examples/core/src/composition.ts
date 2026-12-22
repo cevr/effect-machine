@@ -6,7 +6,7 @@ const CartState = State({
 });
 const CartEvent = Event({ Refresh: {} });
 
-const cartMachine = Machine.make({
+export const cartMachine = Machine.make({
   state: CartState,
   event: CartEvent,
   initial: CartState.Ready({ cartId: "cart-123", totalCents: 4200 }),
@@ -20,7 +20,7 @@ const PaymentState = State({
 });
 const PaymentEvent = Event({ Refresh: {} });
 
-const paymentMachine = Machine.make({
+export const paymentMachine = Machine.make({
   state: PaymentState,
   event: PaymentEvent,
   initial: (input: { readonly cartId: string; readonly totalCents: number }) =>
