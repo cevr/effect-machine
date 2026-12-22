@@ -91,3 +91,21 @@ Two runs of one version differ by up to 1%. The fourth row stays because it take
 | spawn-start-stop         | 18360 | 17958 |  -1.6% |   -2.8% |
 
 "Control" is U3 against U3, and the change is against both U3 runs. The table is the median of 3 runs. `actor-call` and `actor-send-8-subscribers` moved by 5 points between two such runs, so they are the median of 7, and `actor-call` does 5 times the work there.
+
+## U6: unhandled events
+
+Types: 390,115 generated (equal), 31,456,314 in Vitrine (+110). The check for an unhandled event runs only when no handler took the event.
+
+| Case                     |    U3 |    U6 | Change | Control |
+| ------------------------ | ----: | ----: | -----: | ------: |
+| simulate                 | 16969 |  7757 | -54.4% |   +0.4% |
+| actor-send               | 38805 | 39311 |  +0.5% |   +0.8% |
+| actor-call               | 12662 | 12908 |  +0.7% |   +1.2% |
+| actor-send-1-subscribers | 43525 | 44054 |  +1.4% |   -0.6% |
+| actor-send-8-subscribers | 62623 | 63604 |  +1.6% |       - |
+| subscribe-unsubscribe    |  4734 |  4687 |  -1.1% |   +0.3% |
+| forty-state-send         | 27885 | 27239 |  -2.3% |   -0.6% |
+| task-round-trip          | 28008 | 28094 |  +0.1% |   +0.5% |
+| spawn-start-stop         | 18060 | 18022 |  -0.6% |   +1.2% |
+
+Median of 5 runs; `actor-send-8-subscribers` of 7, because the first 5 gave +2.1%.

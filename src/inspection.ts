@@ -51,6 +51,18 @@ export interface TransitionEvent<S, E> {
   readonly timestamp: number;
 }
 
+/** Event emitted when no handler took an event. The state does not change. */
+export interface UnhandledEvent<S, E> {
+  readonly type: "@machine.unhandled";
+  readonly actorId: string;
+  readonly generation: number;
+  readonly state: S;
+  readonly event: E;
+  /** `rejected`: the state has handlers for the event, but no guard passed. */
+  readonly reason: "no-handler" | "rejected";
+  readonly timestamp: number;
+}
+
 /** Event emitted after a transition guard runs. */
 export interface GuardEvent<S, E> {
   readonly type: "@machine.guard";
@@ -129,6 +141,7 @@ export type InspectionEvent<S, E> =
   | SpawnEvent<S>
   | EventReceivedEvent<S, E>
   | TransitionEvent<S, E>
+  | UnhandledEvent<S, E>
   | GuardEvent<S, E>
   | OperationEvent<S, E>
   | EffectEvent<S>
@@ -210,6 +223,8 @@ const inspectionSpanName = <
       return `Machine.inspect ${event.initialState._tag}`;
     case "@machine.event":
       return `Machine.inspect ${event.event._tag}`;
+    case "@machine.unhandled":
+      return `Machine.inspect unhandled:${event.event._tag}`;
     case "@machine.transition":
       return `Machine.inspect ${event.fromState._tag}->${event.toState._tag}`;
     case "@machine.guard":
@@ -238,6 +253,8 @@ const inspectionTraceName = <
       return `machine.spawn ${event.initialState._tag}`;
     case "@machine.event":
       return `machine.event ${event.event._tag}`;
+    case "@machine.unhandled":
+      return `machine.unhandled ${event.event._tag}`;
     case "@machine.transition":
       return `machine.transition ${event.fromState._tag}->${event.toState._tag}`;
     case "@machine.guard":
@@ -280,6 +297,13 @@ const inspectionAttributes = <
         ...shared,
         "machine.state.current": event.state._tag,
         "machine.event.tag": event.event._tag,
+      };
+    case "@machine.unhandled":
+      return {
+        ...shared,
+        "machine.state.current": event.state._tag,
+        "machine.event.tag": event.event._tag,
+        "machine.unhandled.reason": event.reason,
       };
     case "@machine.transition":
       return {
@@ -385,6 +409,10 @@ export const consoleInspector = (): InspectorService<
         return Effect.log(`${prefix} spawned -> ${event.initialState._tag}`);
       case "@machine.event":
         return Effect.log(`${prefix} received ${event.event._tag} in ${event.state._tag}`);
+      case "@machine.unhandled":
+        return Effect.log(
+          `${prefix} unhandled ${event.event._tag} in ${event.state._tag} (${event.reason})`,
+        );
       case "@machine.transition":
         return Effect.log(`${prefix} ${event.fromState._tag} -> ${event.toState._tag}`);
       case "@machine.guard":

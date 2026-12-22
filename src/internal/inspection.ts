@@ -90,6 +90,16 @@ export const makeInspectionHooks = <S, E>(
       result: evaluation.result,
       timestamp,
     })),
+  onUnhandled: (unhandled) =>
+    emitWithTimestamp(inspector, (timestamp) => ({
+      type: "@machine.unhandled",
+      actorId,
+      generation: getGeneration(),
+      state: unhandled.state,
+      event: unhandled.event,
+      reason: unhandled.reason,
+      timestamp,
+    })),
   onOperation: (operation) =>
     emitWithTimestamp(inspector, (timestamp) => ({
       type: "@machine.operation",
