@@ -155,6 +155,17 @@ The actor captures the Effect context during allocation. It keeps those services
 
 The options must give `onSuccess` unless `run` succeeds with an event of the machine. They must give `onFailure` unless `run` cannot fail. TypeScript rejects a call that misses a needed handler. To drop a handler, map the value to an event in `run`, or make the failure a defect with `Effect.orDie`. Read [Async work](./docs/async-work.md#task) for the compiler messages.
 
+When only one state uses the result, use `.invoke`. Its handlers give the next state, so there is no `Loaded` or `LoadFailed` event to declare, and no outside code can send one:
+
+```ts
+machine.invoke(State.Loading, ({ state }) => Effect.flatMap(Api, (api) => api.load(state.id)), {
+  onSuccess: ({ state, value }) => State.Ready.with(state, { value }),
+  onFailure: ({ state, error }) => State.Failed.with(state, { error }),
+});
+```
+
+The handlers run as a transition: `state` is the state at that time, with every update since the entry.
+
 ## Input, output, and composition
 
 ```ts

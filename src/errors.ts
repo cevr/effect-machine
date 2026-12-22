@@ -51,6 +51,12 @@ export class NoReplyError extends Schema.TaggedError<NoReplyError>()("NoReplyErr
   eventTag: Schema.String,
 }) {}
 
+/** `Machine.outcome` got a function that no `.invoke` of the machine runs */
+export class InvokeNotFoundError extends Schema.TaggedError<InvokeNotFoundError>()(
+  "InvokeNotFoundError",
+  { message: Schema.String },
+) {}
+
 /** A state has no handler for an event, and the machine has the policy `onUnhandled: "fail"` */
 export class UnhandledEventError extends Schema.TaggedError<UnhandledEventError>()(
   "UnhandledEventError",

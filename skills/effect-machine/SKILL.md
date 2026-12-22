@@ -153,6 +153,24 @@ machine.task(S.Loading, () => readCache, { onSuccess: (data) => E.Done({ data })
 
 A type parameter counts through its constraint: `<Ev extends typeof E.Error>` needs no `onSuccess`. An `any` error needs `onFailure`. An optional or `fn | undefined` handler does not count as given. A missing handler is a TS2769 error that prints the last (one-state) overload. `'LoadError' is not assignable to type 'never'` means that `run` can fail: give `onFailure`; if `onFailure` is there, give `onSuccess` for a non-event value. `'number' is not assignable to type '<event union>'` means that a value that must be an event is not one: give `onSuccess` for a non-event value of `run`. If the handlers that `run` needs are there, or the text names other types, check each given handler: it must accept the type that `run` gives it (the value or the error) and return an event of the machine. A TS7006 on a handler parameter has the same cause. On a list of states the error names the states argument instead. To drop a handler, map the value to an event in `run`, or use `Effect.orDie`.
 
+### invoke — the result goes to a state
+
+Prefer it to `.task` when only this state uses the result. Declare no `Succeeded` / `Failed` events.
+
+```ts
+machine.invoke(S.Applying, applyCard, {
+  onSuccess: ({ state, value }) => S.Applied.with(state, { balance: value }),
+  onFailure: ({ state, error }) => S.Failed.with(state, { error }),
+});
+```
+
+- `onSuccess` is required; `onFailure` is required unless the run cannot fail.
+- A handler returns a state, or an Effect of a state. Branch with `if`; there is no guard.
+- `state` is the state now, not at entry. In `.task` handlers it is the state at entry.
+- A handler that returns the same state does not run the call again.
+- In a test: `Machine.outcome(machine, applyCard, Result.succeed(20))` is the event for `Machine.step`, `explore` and `replay`.
+- An event that only a `.spawn` sends: publish the actor as `Pick<ActorRef<State, PublicEvent>, "send" | "can" | "snapshot" | "subscribe">`.
+
 ### background — machine-lifetime (not state-scoped)
 
 ```ts

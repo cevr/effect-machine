@@ -35,10 +35,16 @@
  * @module
  */
 import type { Duration, Schema, SubscriptionRef } from "effect";
-import { Cause, Effect, Exit, Option, Random, Scope } from "effect";
+import { Cause, Effect, Exit, Option, Random, Result, Scope } from "effect";
 
 import type { TransitionResult } from "./internal/utils.js";
-import { getTag, INTERNAL_INIT_EVENT, makeReply, makeDeferReply } from "./internal/utils.js";
+import {
+  getTag,
+  INTERNAL_INIT_EVENT,
+  INVOKE_EVENT_PREFIX,
+  makeReply,
+  makeDeferReply,
+} from "./internal/utils.js";
 import type {
   TaggedOrConstructor,
   BrandedState,
@@ -49,7 +55,7 @@ import type {
 } from "./internal/brands.js";
 import { getReplySchemas } from "./schema.js";
 import type { MachineStateSchema, MachineEventSchema, VariantsUnion } from "./schema.js";
-import { FinalStateError } from "./errors.js";
+import { FinalStateError, InvokeNotFoundError } from "./errors.js";
 import type { ActorStoppedError, DuplicateActorError } from "./errors.js";
 import { makeEventAdvancement } from "./internal/event-advancement.js";
 import { shouldPostpone, stepEffect } from "./internal/transition.js";
@@ -186,6 +192,28 @@ type TaskOptionsWith<State, Event, A, E1, K extends "onSuccess" | "onFailure"> =
  */
 type EventRun<A, E1, R1, Event> = Effect.Effect<A, E1, R1> & Effect.Effect<Event, E1, R1>;
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- each branch can need other services
+type Next<Target> = Target | Effect.Effect<Target, never, any>;
+
+/**
+ * The options of `.invoke`. A handler gets the state at that time, and gives the next one.
+ * `Success` and `Failure` are inferred, so each branch of a handler can need other services.
+ */
+export type InvokeOptions<
+  State,
+  Target,
+  A,
+  E1,
+  Success extends Next<Target> = Next<Target>,
+  Failure extends Next<Target> = Next<Target>,
+> = {
+  readonly onSuccess: (ctx: { readonly state: State; readonly value: A }) => Success;
+  /** The name `Machine.definition` reports. Defaults to the function name of the run. */
+  readonly name?: string;
+} & ([E1] extends [never]
+  ? { readonly onFailure?: undefined }
+  : { readonly onFailure: (ctx: { readonly state: State; readonly error: E1 }) => Failure });
+
 /** The state union named by a list of state tags or constructors. */
 type StatesOf<NS extends ReadonlyArray<unknown>> =
   NS[number] extends TaggedOrConstructor<infer S> ? S : never;
@@ -267,6 +295,13 @@ export interface TransitionDefinition<EventTag extends string> {
   readonly guardName: string | undefined;
 }
 
+/** One end of an `.invoke`: its handler gives the next state, and no event names it. */
+export interface InvokeOutcomeDefinition {
+  /** The `name` of the effect in `StateDefinition.effects`. */
+  readonly effect: string | undefined;
+  readonly result: "success" | "failure";
+}
+
 /** One eventless transition registration (`.immediate` / `.immediateWhen`). */
 export interface ImmediateDefinition {
   readonly method: "immediate" | "immediateWhen";
@@ -277,10 +312,10 @@ export interface ImmediateDefinition {
 
 /**
  * One state-owned Effect. `name` is the spawn's or task's `options.name`; for a spawn
- * without it, the handler's function name; `$timeout:<StateTag>` for a timeout.
+ * or an invoke without it, the function name; `$timeout:<StateTag>` for a timeout.
  */
 export interface StateEffectDefinition {
-  readonly method: "spawn" | "task" | "timeout";
+  readonly method: "spawn" | "task" | "timeout" | "invoke";
   readonly name: string | undefined;
 }
 
@@ -299,6 +334,8 @@ export interface StateDefinition<StateTag extends string, EventTag extends strin
   readonly transitions: ReadonlyArray<TransitionDefinition<EventTag>>;
   readonly immediate: ReadonlyArray<ImmediateDefinition>;
   readonly effects: ReadonlyArray<StateEffectDefinition>;
+  /** Present when the state has an `.invoke`. */
+  readonly outcomes?: ReadonlyArray<InvokeOutcomeDefinition>;
   readonly postponed: ReadonlyArray<EventTag>;
   readonly final: boolean;
 }
@@ -318,6 +355,14 @@ export interface MachineDefinition<StateTag extends string, EventTag extends str
 // ============================================================================
 // Internal helpers
 // ============================================================================
+
+/** The private events of one `.invoke`. They carry the result of `run`. */
+interface InvokeTags {
+  readonly run: unknown;
+  readonly name: string | undefined;
+  readonly success: string;
+  readonly failure: string;
+}
 
 /** The `#transitionIndex` key of `.onAny` / `.whenAny` transitions. */
 const ANY_STATE_TAG = "*";
@@ -525,6 +570,7 @@ export class Machine<
   readonly #transitionIndex: Map<string, Map<string, Array<Transition<State, Event, never>>>>;
   readonly #immediateIndex: Map<string, Array<Transition<State, Event, never>>>;
   readonly #spawnIndex: Map<string, Array<SpawnEffect<State, Event, R>>>;
+  readonly #invokes: Array<InvokeTags>;
 
   /** @internal */
   readonly _onUnhandled: UnhandledPolicy;
@@ -548,6 +594,7 @@ export class Machine<
     this.#transitionIndex = new Map();
     this.#immediateIndex = new Map();
     this.#spawnIndex = new Map();
+    this.#invokes = [];
     this.#replySchemas = getReplySchemas(eventSchema) ?? new Map();
     this.stateSchema = stateSchema;
     this.eventSchema = eventSchema;
@@ -1082,12 +1129,28 @@ export class Machine<
       const transitionsByEvent = this.#transitionIndex.get(stateTag);
       if (transitionsByEvent === undefined) return Object.freeze([]);
       return Object.freeze(
-        Array.from(transitionsByEvent.values()).flatMap((transitions) =>
-          transitions.map((transition) =>
+        Array.from(transitionsByEvent).flatMap(([eventTag, transitions]) => {
+          if (eventTag.startsWith(INVOKE_EVENT_PREFIX)) return [];
+          return transitions.map((transition) =>
             describeTransition(stateTag === ANY_STATE_TAG, transition),
-          ),
-        ),
+          );
+        }),
       );
+    };
+    const describeOutcomes = (
+      stateTag: string,
+    ): Pick<StateDefinition<string, string>, "outcomes"> => {
+      const transitions = this.#transitionIndex.get(stateTag);
+      const outcomes = this.#invokes.flatMap(({ name, success, failure }) =>
+        [
+          { tag: success, outcome: { effect: name, result: "success" as const } },
+          { tag: failure, outcome: { effect: name, result: "failure" as const } },
+        ]
+          .filter(({ tag }) => transitions?.has(tag) === true)
+          .map(({ outcome: described }) => Object.freeze(described)),
+      );
+      if (outcomes.length === 0) return {};
+      return { outcomes: Object.freeze(outcomes) };
     };
     const states = Object.keys(this.stateSchema.variants).map(
       (tag): StateDefinition<string, string> =>
@@ -1100,6 +1163,7 @@ export class Machine<
               Object.freeze({ method: effect.method, name: effect.name }),
             ),
           ),
+          ...describeOutcomes(tag),
           postponed: Object.freeze([
             ...new Set(
               this.#postponeRules
@@ -1222,7 +1286,7 @@ export class Machine<
     stateOrStates: any,
     run: any,
     options: any,
-    method: "task" | "timeout",
+    method: "task" | "timeout" | "invoke",
   ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     const handler = Effect.fn("effect-machine.task")(function* (
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1306,6 +1370,128 @@ export class Machine<
     );
   }
   /* eslint-enable @typescript-eslint/no-explicit-any */
+
+  // ---- invoke ----
+
+  /**
+   * State-scoped call whose result goes to a state. No event is declared for the result, so
+   * nothing outside the machine can send one. The handlers run in the actor like a transition:
+   * `state` is the state at that time, with every update since the entry.
+   *
+   * Give `onFailure` unless `run` cannot fail. A result that comes after its state ended is
+   * dropped. A handler that returns the same state does not run the call again.
+   *
+   * @example
+   * ```ts
+   * machine.invoke(State.Applying, applyCard, {
+   *   onSuccess: ({ state, value }) => State.Applied.with(state, { balance: value }),
+   *   onFailure: ({ state, error }) => State.Failed.with(state, { error }),
+   * });
+   * ```
+   */
+  invoke<
+    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>,
+    A,
+    E1,
+    R1,
+    Success extends Next<StateOf<_SD>>,
+    Failure extends Next<StateOf<_SD>> = never,
+  >(
+    states: NS,
+    run: (
+      ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
+    ) => Effect.Effect<A, E1, Scope.Scope | R1>,
+    options: InvokeOptions<StatesOf<NS>, StateOf<_SD>, A, E1, Success, Failure>,
+  ): Machine<
+    State,
+    Event,
+    R | R1 | Effect.Services<Success | Failure>,
+    _SD,
+    _ED,
+    Input,
+    Output,
+    Final
+  >;
+  /** One state. */
+  invoke<
+    NS extends StateNameOf<_SD, Final>,
+    A,
+    E1,
+    R1,
+    Success extends Next<StateOf<_SD>>,
+    Failure extends Next<StateOf<_SD>> = never,
+  >(
+    state: TaggedOrConstructor<NS>,
+    run: (ctx: StateHandlerContext<NS, EventOf<_ED>>) => Effect.Effect<A, E1, Scope.Scope | R1>,
+    options: InvokeOptions<NS, StateOf<_SD>, A, E1, Success, Failure>,
+  ): Machine<
+    State,
+    Event,
+    R | R1 | Effect.Services<Success | Failure>,
+    _SD,
+    _ED,
+    Input,
+    Output,
+    Final
+  >;
+  /* eslint-disable @typescript-eslint/no-explicit-any -- overload implementation */
+  invoke(
+    stateOrStates: any,
+    run: any,
+    options: any,
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
+    const name = options.name ?? functionName(run);
+    const states = toReadonlyArray(stateOrStates);
+    const taken = ({ success }: InvokeTags): boolean =>
+      states.some((state) => this.#transitionIndex.get(getTag(state))?.has(success) === true);
+    let tags = this.#invokes.find((invoke) => invoke.run === run && !taken(invoke));
+    if (tags === undefined) {
+      const prefix = `${INVOKE_EVENT_PREFIX}${this.#invokes.length}.${name ?? "run"}`;
+      tags = { run, name, success: `${prefix}.success`, failure: `${prefix}.failure` };
+      this.#invokes.push(tags);
+    }
+    const { success, failure } = tags;
+    for (const state of states) {
+      this.addTransition(
+        state,
+        { _tag: success } as any,
+        (({ state: current, event }: any) =>
+          options.onSuccess({ state: current, value: event.value })) as any,
+        false,
+      );
+      if (options.onFailure === undefined) continue;
+      this.addTransition(
+        state,
+        { _tag: failure } as any,
+        (({ state: current, event }: any) =>
+          options.onFailure({ state: current, error: event.error })) as any,
+        false,
+      );
+    }
+    const onSuccess = (value: unknown) => ({ _tag: success, value });
+    let handlers: { onSuccess: typeof onSuccess; onFailure?: (error: unknown) => unknown } = {
+      onSuccess,
+    };
+    if (options.onFailure !== undefined) {
+      handlers = { onSuccess, onFailure: (error) => ({ _tag: failure, error }) };
+    }
+    return this.registerTask(stateOrStates, run, { ...handlers, name }, "invoke");
+  }
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+
+  /** @internal */
+  _outcome(run: unknown, result: Result.Result<unknown, unknown>): Event {
+    const tags = this.#invokes.find((invoke) => invoke.run === run);
+    if (tags === undefined) {
+      throw InvokeNotFoundError.make({
+        message: "Machine.outcome: the machine has no .invoke of this function.",
+      });
+    }
+    return Result.match(result, {
+      onSuccess: (value) => ({ _tag: tags.success, value }),
+      onFailure: (error) => ({ _tag: tags.failure, error }),
+    }) as Event;
+  }
 
   // ---- timeout ----
 
@@ -1900,3 +2086,24 @@ export type { DeferReplyResult, ReplyResult } from "./internal/utils.js";
 // Supervision (Machine.supervise) deferred to a dedicated PR — requires
 // deeper integration with the runtime kernel for defect detection and
 // restart semantics that don't fit cleanly into the current ActorRef surface.
+
+// @effect-diagnostics missingPipeableSignature:off -- the machine is the subject
+/**
+ * The end of an `.invoke` as an event, for `Machine.step`, `Machine.explore` and
+ * `Machine.replay`. The live actor makes it itself. `invoked` is the function that `.invoke` got;
+ * it throws when the machine has no such call.
+ *
+ * @example
+ * ```ts
+ * const applied = Machine.outcome(machine, applyCard, Result.succeed(20));
+ * Machine.stepSync(machine, State.Applying({ code }), applied).state; // State.Applied
+ * ```
+ */
+export const outcome = <S, E, A, E1>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- accept every machine
+  machine: Machine<S, E, any, any, any, any, any, any>,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the run reads the state of its machine
+  invoked: (ctx: any) => Effect.Effect<A, E1, any>,
+  result: Result.Result<NoInfer<A>, NoInfer<E1>>,
+): E => machine._outcome(invoked, result);
+// @effect-diagnostics missingPipeableSignature:on

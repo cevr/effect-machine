@@ -12,6 +12,7 @@ export {
   DuplicateActorError,
   FinalStateError,
   InvalidSchemaError,
+  InvokeNotFoundError,
   MissingMatchHandlerError,
   NoReplyError,
   PersistenceError,
@@ -35,6 +36,7 @@ export type {
   StateHandlerContext,
   SpawnEffectOptions,
   TaskOptions,
+  InvokeOptions,
   TimeoutConfig,
   ReplyResult,
   DeferReplyResult,
@@ -50,6 +52,7 @@ export type {
   TransitionDefinition,
   ImmediateDefinition,
   StateEffectDefinition,
+  InvokeOutcomeDefinition,
   BackgroundDefinition,
 } from "./machine.js";
 

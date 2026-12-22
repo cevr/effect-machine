@@ -6,6 +6,7 @@
 import { Effect, MutableHashMap, Option } from "effect";
 
 import type {
+  InvokeOutcomeDefinition,
   Machine,
   MachineDefinition,
   ReplayOptions,
@@ -22,8 +23,10 @@ interface Tagged {
 /** One way out of a state, or an update inside it. A handler computes its target at run time. */
 export interface GraphEdge<StateTag extends string, EventTag extends string> {
   readonly from: StateTag;
-  /** `undefined` for an eventless transition. */
+  /** `undefined` for an eventless transition and for the result of an `.invoke`. */
   readonly event: EventTag | undefined;
+  /** The `.invoke` whose result takes this edge. */
+  readonly outcome?: InvokeOutcomeDefinition;
   readonly guarded: boolean;
   readonly reenter: boolean;
   /** The edge comes from `.onAny` or `.whenAny`. */
@@ -69,6 +72,14 @@ export const graph = <S extends Tagged, E extends Tagged>(
         from: state.tag,
         event: undefined,
         guarded,
+        reenter: false,
+        wildcard: false,
+      })),
+      ...(state.outcomes ?? []).map((outcome) => ({
+        from: state.tag,
+        event: undefined,
+        outcome,
+        guarded: false,
         reenter: false,
         wildcard: false,
       })),
