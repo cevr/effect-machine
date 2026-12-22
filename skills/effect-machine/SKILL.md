@@ -357,6 +357,8 @@ machine.spawn(S.Active, ({ self }) =>
 
 ## Lifecycle
 
+**A state that is saved or sent: `State.serializable(states, { shared })`.** Every field must encode to JSON. `Schema.fromJsonString(MyState)` is the codec to text. Replace `Schema.Date` by `DateFromString`, `Schema.UndefinedOr` and `Schema.optional` by `NullOr` or `optionalKey`, `Schema.Unknown` by `Schema.Json`; keep leases, signals and functions in a service or the input. The encoded form is the one of `State`, so old snapshots load. `assertLaws` checks each visited state with the law `persist`.
+
 Recovery + Durability hooks for persistence. Passed via `lifecycle` option on `Machine.spawn` / `system.spawn`.
 
 ```ts

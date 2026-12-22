@@ -262,6 +262,16 @@ Read [Atom and UI integration](./docs/atom-and-ui.md) and browse [all examples](
 
 ## Persistence, supervision, and inspection
 
+Declare a state that you save or send with `State.serializable`. Each field must encode to JSON; a field that does not is a type error, not a failed restore:
+
+```ts
+const DraftState = State.serializable({
+  Editing: { text: Schema.String, since: Schema.DateFromString },
+  Saved: { text: Schema.String },
+});
+const DraftText = Schema.fromJsonString(DraftState); // state to text, and back
+```
+
 - Recovery resolves state during actor startup.
 - Durability saves committed transitions.
 - Supervision restarts defects within an Effect `Schedule` budget.
