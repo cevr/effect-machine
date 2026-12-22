@@ -121,6 +121,10 @@ machine.spawn(S.Loading, ({ state, self }) =>
 );
 ```
 
+An event from `self.send` or `self.client.send` here belongs to this state entry. The machine drops it when the entry has ended, also if the same state was entered again. A second event after one that leaves the state is dropped too. To signal after a state ends, use `.background`.
+
+A final state takes no `.spawn`, no `.task` and no transitions: a call after `.final` does not compile, and `.final` throws a `FinalStateError` if the state already has handlers.
+
 ### task — spawn + auto-route success/failure
 
 ```ts

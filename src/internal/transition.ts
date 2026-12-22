@@ -413,7 +413,7 @@ export const processEventCore = <
       let result: ProcessEventResult<S, E>;
       if (isEffect(processed)) result = yield* processed;
       else result = processed;
-      if (!result.lifecycleRan) return result;
+      if (!result.lifecycleRan || result.isFinal) return result;
       yield* enterState(
         machine,
         result.newState,
@@ -614,6 +614,9 @@ export const runSpawnEffects = Effect.fn("effect-machine.runSpawnEffects")(funct
   generation = 0,
 ) {
   const spawnEffects = machine._findSpawnEffects(state._tag);
+  if (spawnEffects.length === 0) return;
+  // What these effects send belongs to this entry of the state.
+  const entrySelf = self._forEntry?.(stateScope) ?? self;
   const reportError = onError;
   const defectSignal = onSpawnDefect;
 
@@ -625,7 +628,7 @@ export const runSpawnEffects = Effect.fn("effect-machine.runSpawnEffects")(funct
         generation,
         state,
         event,
-        self,
+        self: entrySelf,
         system,
       })
       .pipe(

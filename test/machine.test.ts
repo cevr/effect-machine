@@ -121,7 +121,7 @@ describe("Machine", () => {
         initial: CounterState.Idle({ count: 0 }),
       })
         .on(CounterState.Idle, CounterEvent.Start, () => CounterState.Done({ count: 0 }))
-        .on(CounterState.Done, CounterEvent.Increment, () => CounterState.Counting({ count: 1 }))
+        .onAny(CounterEvent.Increment, () => CounterState.Counting({ count: 1 }))
         .final(CounterState.Done);
 
       const result = yield* simulate(machine, [CounterEvent.Start, CounterEvent.Increment]);

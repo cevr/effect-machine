@@ -10,6 +10,7 @@ export {
   ActorStoppedError,
   AssertionError,
   DuplicateActorError,
+  FinalStateError,
   InvalidSchemaError,
   MissingMatchHandlerError,
   NoReplyError,

@@ -17,6 +17,8 @@ The result: -76.5% generated and -27.7% Vitrine against main. Vitrine reports th
 
 Load of the generated bench: 32 to 38, of Vitrine: 7 to 17.
 
+The final tags (`Final`, the last type parameter of `Machine`) came after the climb. They cost 1.7% generated (390,115) and 0.1% in Vitrine (31,395,778).
+
 ## What the trace showed
 
 `tsc --generateTrace` on one generated machine puts 1.35 s of the 1.78 s check time in its builder chain (step 6, TypeScript 6.0.3), but it gives no cost for a type. So we counted the instantiations by type and by caller, in a scratch copy of TypeScript 6.0.3 whose total differs from TypeScript 7.0.2 by 0.1%.

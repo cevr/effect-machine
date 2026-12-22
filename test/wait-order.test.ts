@@ -157,8 +157,13 @@ const sentLong = plain(
 );
 const finishOnly = plain("test sends Finish", spawnOrder(makeMachine()), ["Finish"], ["Done"], 0);
 const brief = plain(
-  "Working sends Finish",
-  spawnOrder(makeMachine().spawn(OrderState.Working, ({ self }) => self.send(OrderEvent.Finish))),
+  "Working sends Finish, and so does Other",
+  // A predicate can move Working to Other first. That drops Working's own Finish.
+  spawnOrder(
+    makeMachine().spawn([OrderState.Working, OrderState.Other], ({ self }) =>
+      self.send(OrderEvent.Finish),
+    ),
+  ),
   ["Work"],
   ["Working", "Done"],
   0,

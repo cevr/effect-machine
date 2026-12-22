@@ -50,7 +50,13 @@ const machine = Machine.make({
 | `.timeout(state, { duration, event })` | State timeout (gen_statem)              |
 | `.postpone(state, event/events)`       | Postpone event in state (gen_statem)    |
 | `.background(handler)`                 | Machine-lifetime effect                 |
-| `.final(state)`                        | Mark final state                        |
+| `.final(state)`                        | Final state: takes no handlers          |
+
+An event that a `.spawn` sends belongs to its state entry: the machine drops it when that entry has
+ended, also if the same state was entered again. To signal after a state ends, use `.background`.
+
+Call `.final` before the handlers: a later handler on that state then does not compile. After the
+handlers, `.final` throws a `FinalStateError` if the state has one.
 
 Use `self.client` in a host callback that must send or observe state synchronously. Use
 `self.state` and `self.latestTransition` in Effect workflows. A background resource receives the
