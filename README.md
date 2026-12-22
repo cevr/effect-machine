@@ -85,6 +85,26 @@ An empty variant is a value such as `DownloadState.Idle`. A non-empty variant is
 
 The source must be a state of the same schema. The compiler requires each field of the target from the source, with the right type, or from `fields`. To start from other data, call the constructor: `DownloadState.Downloading({ url })`. Call `with` on one variant, not on a choice of two: write `failed ? State.A.with(state, fields) : State.B.with(state, fields)`, because TypeScript cannot call a union of generic functions.
 
+### Fields of every state
+
+Give a field that every state has once, as `shared`:
+
+```ts
+const OrderState = State(
+  {
+    Editing: {},
+    Paying: { amount: Schema.Finite },
+    Done: { paidAt: Schema.DateValid },
+  },
+  { shared: { orderId: Schema.String, tip: Schema.Finite } },
+);
+
+OrderState.Paying.with(state, { amount: 5 }); // copies `orderId` and `tip`
+OrderState.with(state, { tip: 2 }); // updates any state and keeps its type
+```
+
+The states stay flat: `state.orderId`. A state that declares a shared field again keeps its own schema for it.
+
 ## Effect is the composition layer
 
 Effect Machine does not add an action queue or a second context system.

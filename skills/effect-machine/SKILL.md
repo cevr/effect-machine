@@ -49,6 +49,17 @@ S.Active.with(state, { count: n + 1 }); // pick + override
 
 The source must be a state of the same schema. A field that the source does not have, or has with another type, is required in the second argument. For other data, call the constructor.
 
+**Fields of every state** go in `shared`, not in a spread per state. States stay flat, and a state can declare a field again to narrow it:
+
+```ts
+const S = State(
+  { Editing: {}, Paying: { amount: Schema.Finite } },
+  { shared: { orderId: Schema.String } },
+);
+S.Paying.with(state, { amount: 5 }); // copies orderId
+S.with(state, { orderId: "o2" }); // any state; keeps its type
+```
+
 **Type guards / matching:**
 
 ```ts

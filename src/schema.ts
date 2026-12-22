@@ -209,6 +209,14 @@ type SharedFields<D extends Record<string, Schema.Struct.Fields>> = {
     : never;
 };
 
+/** Each state with the shared fields; its own schema of a field wins. */
+export type WithShared<
+  D extends Record<string, Schema.Struct.Fields>,
+  Shared extends Schema.Struct.Fields,
+> = {
+  readonly [K in keyof D]: keyof D[K] extends never ? Shared : Omit<Shared, keyof D[K]> & D[K];
+};
+
 /**
  * Pattern matching cases type
  */
@@ -492,9 +500,39 @@ const createMachineSchema = <D extends Record<string, Schema.Struct.Fields>>(def
  * Schema.decodeUnknownSync(OrderState)(rawJson)
  * ```
  */
-export const State = <const D extends Record<string, Schema.Struct.Fields>>(
-  definition: D,
-): MachineStateSchema<D> => createMachineSchema(definition) as MachineStateSchema<D>;
+// @effect-diagnostics-next-line missingPipeableSignature:off -- the second argument is options, not data
+export const State: {
+  <const D extends Record<string, Schema.Struct.Fields>>(definition: D): MachineStateSchema<D>;
+  /**
+   * With `shared`, every state has these fields, before its own. A state that declares one of
+   * them again keeps its own schema for it.
+   *
+   * @example
+   * ```ts
+   * const OrderState = State(
+   *   { Editing: {}, Paying: { amount: Schema.Finite } },
+   *   { shared: { orderId: Schema.String } },
+   * )
+   * OrderState.Paying.with(state, { amount: 5 }) // copies `orderId`
+   * ```
+   */
+  <const D extends Record<string, Schema.Struct.Fields>, const Shared extends Schema.Struct.Fields>(
+    definition: D,
+    options: { readonly shared: Shared },
+  ): MachineStateSchema<WithShared<D, Shared>>;
+} = (
+  definition: Record<string, Schema.Struct.Fields>,
+  options?: { readonly shared: Schema.Struct.Fields },
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the overloads give the type
+): any => {
+  if (options === undefined) return createMachineSchema(definition);
+  const { shared } = options;
+  return createMachineSchema(
+    Object.fromEntries(
+      Object.entries(definition).map(([tag, fields]) => [tag, { ...shared, ...fields }]),
+    ),
+  );
+};
 
 /**
  * Create a schema-first Event definition.
