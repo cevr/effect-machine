@@ -175,7 +175,7 @@ describe("transition guards", () => {
         initial: TestState.Idle({ value: 50 }),
       })
         .on(TestState.Idle, TestEvent.Check, () => TestState.Low)
-        .on(TestState.Low, TestEvent.Check, () => TestState.High)
+        .onAny(TestEvent.Check, () => TestState.High)
         .final(TestState.Low);
       const actor = yield* Machine.spawn(machine);
       yield* actor.start;

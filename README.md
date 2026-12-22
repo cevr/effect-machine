@@ -75,6 +75,10 @@ const program = Effect.scoped(
 );
 ```
 
+An event that a `.spawn`, `.task` or `.timeout` sends belongs to its state entry. The machine drops the event when that entry has ended.
+
+A final state takes no handlers. A handler after `.final` does not compile, and `.final` throws if the state already has one.
+
 An empty variant is a value such as `DownloadState.Idle`. A non-empty variant is a constructor such as `DownloadState.Downloading({ url })`.
 
 `State.Variant.with(source, fields)` copies matching fields into the target variant. It prevents manual context spreading across different states.

@@ -369,9 +369,10 @@ export const createRuntime = Effect.fn("effect-machine.runtime.create")(function
   const pendingRequests = new Set<(error: ActorStoppedError) => Effect.Effect<void>>();
 
   const loopFiberRef: { current: Fiber.Fiber<void> | undefined } = { current: undefined };
-  const sendSync = (event: E): void => {
+  // A send of a state entry carries its `owner`; any other send has none.
+  const sendSync = (event: E, owner?: Scope.Scope): void => {
     if (Ref.getUnsafe(stoppedRef)) return;
-    Queue.offerUnsafe(eventQueue, { _tag: "send", event });
+    Queue.offerUnsafe(eventQueue, { _tag: "send", event, owner });
     eventQueue.dispatcher.flush();
     loopFiberRef.current?.currentDispatcher?.flush();
   };
@@ -392,15 +393,9 @@ export const createRuntime = Effect.fn("effect-machine.runtime.create")(function
   };
 
   // Self reference — sends go through the same queue
-  const selfSend = Effect.fn("effect-machine.runtime.self.send")(function* (event: E) {
-    const stopped = yield* Ref.get(stoppedRef);
-    if (!stopped) {
-      yield* Queue.offer(eventQueue, { _tag: "send", event });
-    }
-  });
-  const sendOwned = Effect.fn("effect-machine.runtime.self.sendOwned")(function* (
-    owner: Scope.Scope,
+  const selfSend = Effect.fn("effect-machine.runtime.self.send")(function* (
     event: E,
+    owner?: Scope.Scope,
   ) {
     const stopped = yield* Ref.get(stoppedRef);
     if (!stopped) {
@@ -423,14 +418,18 @@ export const createRuntime = Effect.fn("effect-machine.runtime.create")(function
   const self: MachineRef<E, S> = {
     state: stateRef,
     latestTransition: latestTransitionRef,
-    send: selfSend,
+    send: (event) => selfSend(event),
     client: {
-      send: sendSync,
+      send: (event) => sendSync(event),
       getSnapshot: () => SubscriptionRef.getUnsafe(stateRef),
       subscribe: (listener) => subscribeToState(stateRef, listeners, listener),
     },
     spawn,
-    _sendOwned: sendOwned,
+    _forEntry: (owner) => ({
+      ...self,
+      send: (event) => selfSend(event, owner),
+      client: { ...self.client, send: (event) => sendSync(event, owner) },
+    }),
     reply: (value: unknown) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -671,7 +670,7 @@ export const createRuntime = Effect.fn("effect-machine.runtime.create")(function
     // For supervised actors (Step 3), the supervision loop will catch and restart.
     // Note: onSpawnDefect for initial spawn fibers that defect asynchronously (after forking).
     // If they defect later, this signals through exitDeferred and interrupts the loop.
-    yield* enterState(
+    const enterInitialState = enterState(
       machine,
       stableInitialState,
       self,
@@ -692,7 +691,7 @@ export const createRuntime = Effect.fn("effect-machine.runtime.create")(function
       ),
     );
 
-    // Check if initial state is final — if so, clean up and signal done
+    // A final initial state owns no effects: clean up and signal done
     if (machine._isFinal(stableInitialState._tag)) {
       if (lifecycle?.onFinal !== undefined) yield* lifecycle.onFinal(stableInitialState);
       const reason = RuntimeExit.Final(stableInitialState);
@@ -701,6 +700,7 @@ export const createRuntime = Effect.fn("effect-machine.runtime.create")(function
       yield* Deferred.succeed(startDeferred, undefined);
       return;
     }
+    yield* enterInitialState;
 
     // Augment hooks with spawn defect signal — spawn fibers signal through this
     // instead of dying silently, so the runtime can set exitDeferred and terminate.
@@ -1035,8 +1035,8 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
     Effect.gen(function* () {
       const event = queued.event;
 
-      // A task result or a fired timeout of an ended state entry: drop it before any
-      // hook sees it. The entry's fiber was interrupted after it queued the event.
+      // An event that an ended state entry sent: drop it before any hook sees it. The
+      // entry queued it before its fibers were interrupted, or a host callback kept its client.
       if (isStale(queued)) {
         const dropped: ProcessEventResult<S, E> = {
           newState: currentState,
@@ -1089,7 +1089,8 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
             event: latest.event,
           });
         }
-        if (result.lifecycleRan) {
+        // A final state owns no effects: the loop stops after this event.
+        if (result.lifecycleRan && !result.isFinal) {
           yield* enterState(
             machine,
             result.newState,

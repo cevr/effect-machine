@@ -22,6 +22,12 @@ export class InvalidSchemaError extends Schema.TaggedError<InvalidSchemaError>()
   { message: Schema.String },
 ) {}
 
+/** `.final` names a state that already has handlers */
+export class FinalStateError extends Schema.TaggedError<FinalStateError>()("FinalStateError", {
+  tag: Schema.String,
+  message: Schema.String,
+}) {}
+
 /** $match called with missing handler for tag */
 export class MissingMatchHandlerError extends Schema.TaggedError<MissingMatchHandlerError>()(
   "MissingMatchHandlerError",

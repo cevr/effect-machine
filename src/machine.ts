@@ -44,10 +44,12 @@ import type {
   BrandedState,
   BrandedEvent,
   SchemaIdBrand,
+  StateBrand,
   ExtractReply,
 } from "./internal/brands.js";
 import { getReplySchemas } from "./schema.js";
 import type { MachineStateSchema, MachineEventSchema, VariantsUnion } from "./schema.js";
+import { FinalStateError } from "./errors.js";
 import type { ActorStoppedError, DuplicateActorError } from "./errors.js";
 import { makeEventAdvancement } from "./internal/event-advancement.js";
 import { executeTransition, shouldPostpone } from "./internal/transition.js";
@@ -92,13 +94,13 @@ export interface MachineRef<Event, State = never> {
    */
   readonly reply: <Reply>(value: Reply) => Effect.Effect<boolean>;
   /**
-   * Send an event that belongs to one state entry. `owner` is the state scope of that
-   * entry. The runtime drops the event at dequeue when its entry has ended, so a task
-   * result or a fired timeout never reaches a later entry of the same state.
+   * This reference for the effects of one state entry. `owner` is the state scope of that
+   * entry. The runtime drops an event of the entry at dequeue when the entry has ended, so
+   * a late signal never reaches a later state or a later entry of the same state.
    *
    * @internal
    */
-  readonly _sendOwned?: (owner: Scope.Scope, event: Event) => Effect.Effect<void>;
+  readonly _forEntry?: (owner: Scope.Scope) => MachineRef<Event, State>;
 }
 
 const isStateResolver = <State, Value>(
@@ -421,10 +423,13 @@ type EventOf<ED extends Record<string, Schema.Struct.Fields>> = VariantsUnion<ED
   SchemaIdBrand<ED>;
 
 /**
- * The bound of a state that a call names. The brand alone ties it to its schema; the
- * full union as bound would be instantiated again by every builder call.
+ * The bound of a state that a call names: a state that is not final. The tag and the brand
+ * tie it to its schema; the full union as bound would be instantiated again by every
+ * builder call.
  */
-type StateNameOf<SD extends Record<string, Schema.Struct.Fields>> = BrandedState &
+type StateNameOf<SD extends Record<string, Schema.Struct.Fields>, Final extends string = never> = {
+  readonly _tag: Exclude<keyof SD & string, Final>;
+} & StateBrand &
   SchemaIdBrand<SD>;
 
 /** The bound of an event that a call names. */
@@ -458,6 +463,8 @@ export interface FinalContext<State> {
   readonly state: State;
 }
 
+type TagOf<Value> = Value extends { readonly _tag: infer Tag extends string } ? Tag : never;
+
 type TaggedValue<Union, Tagged> = Tagged extends (...args: never[]) => infer Value
   ? Value
   : Tagged extends { readonly _tag: infer Tag }
@@ -477,6 +484,7 @@ type TaggedValue<Union, Tagged> = Tagged extends (...args: never[]) => infer Val
  * - `R`: Effect requirements
  * - `_SD`: State schema definition (for compile-time validation)
  * - `_ED`: Event schema definition (for compile-time validation)
+ * - `Final`: The tags that `.final` named so far; no later call takes them
  */
 export class Machine<
   State,
@@ -486,6 +494,7 @@ export class Machine<
   _ED extends Record<string, Schema.Struct.Fields> = Record<string, Schema.Struct.Fields>,
   Input = void,
   Output = State,
+  Final extends string = never,
 > {
   readonly initial: Input extends void ? State : undefined;
   readonly #initialization: MachineInitializationType<Input, State>;
@@ -527,13 +536,13 @@ export class Machine<
 
   // ---- on ----
 
-  from<NS extends StateNameOf<_SD>, R1>(
+  from<NS extends StateNameOf<_SD, Final>, R1>(
     state: TaggedOrConstructor<NS>,
     build: (
       scope: TransitionScope<State, Event, R, _SD, _ED, NS, Input, Output>,
     ) => TransitionScope<State, Event, R, _SD, _ED, NS, Input, Output, R1>,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
-  from<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, R1>(
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
+  from<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>, R1>(
     states: NS,
     build: (
       scope: TransitionScope<
@@ -542,7 +551,7 @@ export class Machine<
         R,
         _SD,
         _ED,
-        NS[number] extends TaggedOrConstructor<infer S extends StateNameOf<_SD>> ? S : never,
+        NS[number] extends TaggedOrConstructor<infer S extends StateNameOf<_SD, Final>> ? S : never,
         Input,
         Output
       >,
@@ -552,19 +561,29 @@ export class Machine<
       R,
       _SD,
       _ED,
-      NS[number] extends TaggedOrConstructor<infer S extends StateNameOf<_SD>> ? S : never,
+      NS[number] extends TaggedOrConstructor<infer S extends StateNameOf<_SD, Final>> ? S : never,
       Input,
       Output,
       R1
     >,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   from(
     stateOrStates:
-      | TaggedOrConstructor<StateNameOf<_SD>>
-      | ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
+      | TaggedOrConstructor<StateNameOf<_SD, Final>>
+      | ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>,
     build: (
-      scope: TransitionScope<State, Event, R, _SD, _ED, StateNameOf<_SD>, Input, Output>,
-    ) => TransitionScope<State, Event, R, _SD, _ED, StateNameOf<_SD>, Input, Output, unknown>,
+      scope: TransitionScope<State, Event, R, _SD, _ED, StateNameOf<_SD, Final>, Input, Output>,
+    ) => TransitionScope<
+      State,
+      Event,
+      R,
+      _SD,
+      _ED,
+      StateNameOf<_SD, Final>,
+      Input,
+      Output,
+      unknown
+    >,
   ) {
     const states = toReadonlyArray(stateOrStates);
     build(new TransitionScope(this, states));
@@ -572,13 +591,13 @@ export class Machine<
   }
 
   /** @internal */
-  scopeTransition<NS extends StateNameOf<_SD>, NE extends EventNameOf<_ED>, R1, RG = never>(
+  scopeTransition<NS extends StateNameOf<_SD, Final>, NE extends EventNameOf<_ED>, R1, RG = never>(
     states: ReadonlyArray<TaggedOrConstructor<NS>>,
     event: TaggedOrConstructor<NE>,
     handler: TransitionHandler<NS, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
     reenter: boolean,
     guard?: GuardPredicate<NS, NE, RG>,
-  ): Machine<State, Event, R | R1 | RG, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R | R1 | RG, _SD, _ED, Input, Output, Final> {
     for (const state of states) {
       this.addTransition(
         state,
@@ -592,14 +611,14 @@ export class Machine<
   }
 
   /** Register transition for a single state */
-  on<NS extends StateNameOf<_SD>, NE extends EventNameOf<_ED>, R1 = never>(
+  on<NS extends StateNameOf<_SD, Final>, NE extends EventNameOf<_ED>, R1 = never>(
     state: TaggedOrConstructor<NS>,
     event: TaggedOrConstructor<NE>,
     handler: TransitionHandler<NS, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /** Register transition for multiple states (handler receives union of state types) */
   on<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>,
     NE extends EventNameOf<_ED>,
     R1 = never,
   >(
@@ -612,13 +631,13 @@ export class Machine<
       R1,
       ExtractReply<NE>
     >,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /* eslint-disable @typescript-eslint/no-explicit-any -- overload implementation */
   on(
     stateOrStates: any,
     event: any,
     handler: any,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     const states = toReadonlyArray(stateOrStates);
     for (const s of states) {
       this.addTransition(s, event, handler, false);
@@ -630,15 +649,15 @@ export class Machine<
   // ---- when ----
 
   /** Register a conditional transition for a single state. */
-  when<NS extends StateNameOf<_SD>, NE extends EventNameOf<_ED>, RG = never, R1 = never>(
+  when<NS extends StateNameOf<_SD, Final>, NE extends EventNameOf<_ED>, RG = never, R1 = never>(
     state: TaggedOrConstructor<NS>,
     event: TaggedOrConstructor<NE>,
     predicate: GuardPredicate<NS, NE, RG>,
     handler: TransitionHandler<NS, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
-  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output, Final>;
   /** Register a conditional transition for multiple states. */
   when<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>,
     NE extends EventNameOf<_ED>,
     RG = never,
     R1 = never,
@@ -653,14 +672,14 @@ export class Machine<
       R1,
       ExtractReply<NE>
     >,
-  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output, Final>;
   /* eslint-disable @typescript-eslint/no-explicit-any -- overload implementation */
   when(
     stateOrStates: any,
     event: any,
     predicate: any,
     handler: any,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     const states = toReadonlyArray(stateOrStates);
     for (const state of states) {
       this.addTransition(state, event, handler, false, predicate);
@@ -676,14 +695,14 @@ export class Machine<
    * Use this to restart timers, re-run spawned effects, or reset state-scoped effects.
    */
   /** Single state */
-  reenter<NS extends StateNameOf<_SD>, NE extends EventNameOf<_ED>, R1 = never>(
+  reenter<NS extends StateNameOf<_SD, Final>, NE extends EventNameOf<_ED>, R1 = never>(
     state: TaggedOrConstructor<NS>,
     event: TaggedOrConstructor<NE>,
     handler: TransitionHandler<NS, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /** Multiple states */
   reenter<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>,
     NE extends EventNameOf<_ED>,
     R1 = never,
   >(
@@ -696,13 +715,13 @@ export class Machine<
       R1,
       ExtractReply<NE>
     >,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /* eslint-disable @typescript-eslint/no-explicit-any */
   reenter(
     stateOrStates: any,
     event: any,
     handler: any,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     let states: any[];
     /* eslint-enable @typescript-eslint/no-explicit-any */
     if (Array.isArray(stateOrStates)) {
@@ -717,15 +736,20 @@ export class Machine<
   }
 
   /** Register a conditional reenter transition for a single state. */
-  reenterWhen<NS extends StateNameOf<_SD>, NE extends EventNameOf<_ED>, RG = never, R1 = never>(
+  reenterWhen<
+    NS extends StateNameOf<_SD, Final>,
+    NE extends EventNameOf<_ED>,
+    RG = never,
+    R1 = never,
+  >(
     state: TaggedOrConstructor<NS>,
     event: TaggedOrConstructor<NE>,
     predicate: GuardPredicate<NS, NE, RG>,
     handler: TransitionHandler<NS, NE, StateOf<_SD>, R1, ExtractReply<NE>>,
-  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output, Final>;
   /** Register a conditional reenter transition for multiple states. */
   reenterWhen<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>,
     NE extends EventNameOf<_ED>,
     RG = never,
     R1 = never,
@@ -740,14 +764,14 @@ export class Machine<
       R1,
       ExtractReply<NE>
     >,
-  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output, Final>;
   /* eslint-disable @typescript-eslint/no-explicit-any -- overload implementation */
   reenterWhen(
     stateOrStates: any,
     event: any,
     predicate: any,
     handler: any,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     const states = toReadonlyArray(stateOrStates);
     for (const state of states) {
       this.addTransition(state, event, handler, true, predicate);
@@ -765,7 +789,7 @@ export class Machine<
   onAny<NE extends EventNameOf<_ED>, R1 = never>(
     event: TaggedOrConstructor<NE>,
     handler: TransitionHandler<StateOf<_SD>, NE, StateOf<_SD>, R1>,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final> {
     const eventTag = getTag(event);
     const transition: Transition<State, Event, never> = {
       stateTag: ANY_STATE_TAG,
@@ -782,7 +806,7 @@ export class Machine<
     event: TaggedOrConstructor<NE>,
     predicate: GuardPredicate<StateOf<_SD>, NE, RG>,
     handler: TransitionHandler<StateOf<_SD>, NE, StateOf<_SD>, R1>,
-  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output, Final> {
     const eventTag = getTag(event);
     const transition: Transition<State, Event, never> = {
       stateTag: ANY_STATE_TAG,
@@ -802,7 +826,7 @@ export class Machine<
     handler: TransitionHandler<NS, NE, BrandedState, unknown, ExtractReply<NE>>,
     reenter: boolean,
     guard?: GuardPredicate<NS, NE, RG>,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     const stateTag = getTag(state);
     const eventTag = getTag(event);
 
@@ -825,11 +849,11 @@ export class Machine<
    * Register an eventless transition. The actor runs immediate transitions until stable.
    * UI observers see only the stable state.
    */
-  immediate<NS extends StateNameOf<_SD>, R1 = never>(
+  immediate<NS extends StateNameOf<_SD, Final>, R1 = never>(
     state: TaggedOrConstructor<NS>,
     handler: TransitionHandler<NS, EventOf<_ED>, StateOf<_SD>, R1>,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
-  immediate<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, R1 = never>(
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
+  immediate<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>, R1 = never>(
     states: NS,
     handler: TransitionHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
@@ -837,9 +861,12 @@ export class Machine<
       StateOf<_SD>,
       R1
     >,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /* eslint-disable @typescript-eslint/no-explicit-any -- overload implementation */
-  immediate(stateOrStates: any, handler: any): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  immediate(
+    stateOrStates: any,
+    handler: any,
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     const states = toReadonlyArray(stateOrStates);
     for (const state of states) {
       const stateTag = getTag(state);
@@ -856,14 +883,14 @@ export class Machine<
   /* eslint-enable @typescript-eslint/no-explicit-any */
 
   /** Register a conditional eventless transition for a single state. */
-  immediateWhen<NS extends StateNameOf<_SD>, RG = never, R1 = never>(
+  immediateWhen<NS extends StateNameOf<_SD, Final>, RG = never, R1 = never>(
     state: TaggedOrConstructor<NS>,
     predicate: GuardPredicate<NS, EventOf<_ED>, RG>,
     handler: TransitionHandler<NS, EventOf<_ED>, StateOf<_SD>, R1>,
-  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output, Final>;
   /** Register a conditional eventless transition for multiple states. */
   immediateWhen<
-    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>,
+    NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>,
     RG = never,
     R1 = never,
   >(
@@ -879,13 +906,13 @@ export class Machine<
       StateOf<_SD>,
       R1
     >,
-  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | RG | R1, _SD, _ED, Input, Output, Final>;
   /* eslint-disable @typescript-eslint/no-explicit-any -- overload implementation */
   immediateWhen(
     stateOrStates: any,
     predicate: any,
     handler: any,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     const states = toReadonlyArray(stateOrStates);
     for (const state of states) {
       const stateTag = getTag(state);
@@ -917,13 +944,13 @@ export class Machine<
    * handler or an inline arrow, which have no function name.
    */
   /** Single state */
-  spawn<NS extends StateNameOf<_SD>, R1>(
+  spawn<NS extends StateNameOf<_SD, Final>, R1>(
     state: TaggedOrConstructor<NS>,
     handler: StateEffectHandler<NS, EventOf<_ED>, Scope.Scope | R1>,
     options?: SpawnEffectOptions,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /** Multiple states */
-  spawn<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, R1>(
+  spawn<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>, R1>(
     states: NS,
     handler: StateEffectHandler<
       NS[number] extends TaggedOrConstructor<infer S> ? S : never,
@@ -931,14 +958,14 @@ export class Machine<
       Scope.Scope | R1
     >,
     options?: SpawnEffectOptions,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   spawn(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     stateOrStates: any,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     handler: any,
     options?: SpawnEffectOptions,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     // An `Effect.fn` handler or an inline arrow has no function name.
     const name = options?.name ?? functionName(handler);
     return this.registerStateEffect(stateOrStates, handler, "spawn", name);
@@ -952,7 +979,7 @@ export class Machine<
     handler: SpawnEffect<State, Event, R>["handler"],
     method: SpawnEffect<State, Event, R>["method"],
     name: string | undefined,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     const states = toReadonlyArray(stateOrStates);
     for (const s of states) {
       const stateTag = getTag(s);
@@ -1102,71 +1129,71 @@ export class Machine<
    * come first, so `A` and `E1` infer the same way for every call, and the
    * one-state group comes last, so a missing handler reports against the run.
    */
-  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, A, E1, R1>(
+  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>, A, E1, R1>(
     states: NS,
     run: (
       ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
     ) => Effect.Effect<A, E1, Scope.Scope | R1>,
     options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, E1, "onSuccess" | "onFailure">,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /** Several states; the run cannot fail: `onSuccess` is required. */
-  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, A, R1>(
+  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>, A, R1>(
     states: NS,
     run: (
       ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
     ) => Effect.Effect<A, never, Scope.Scope | R1>,
     options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, never, "onSuccess">,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /** Several states; the run succeeds with an event and can fail: `onFailure` is required. */
-  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, A, E1, R1>(
+  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>, A, E1, R1>(
     states: NS,
     run: (
       ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
     ) => EventRun<A, E1, Scope.Scope | R1, EventOf<_ED>>,
     options: TaskOptionsWith<StatesOf<NS>, EventOf<_ED>, A, E1, "onFailure">,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /** Several states; the run succeeds with an event and cannot fail: no handler is required. */
-  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD>>>, A, R1>(
+  task<NS extends ReadonlyArray<TaggedOrConstructor<StateNameOf<_SD, Final>>>, A, R1>(
     states: NS,
     run: (
       ctx: StateHandlerContext<StatesOf<NS>, EventOf<_ED>>,
     ) => EventRun<A, never, Scope.Scope | R1, EventOf<_ED>>,
     options: TaskOptions<StatesOf<NS>, EventOf<_ED>, A, never>,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /** One state; the run can fail and succeeds with any value: both handlers are required. */
-  task<NS extends StateNameOf<_SD>, A, E1, R1>(
+  task<NS extends StateNameOf<_SD, Final>, A, E1, R1>(
     state: TaggedOrConstructor<NS>,
     run: (ctx: StateHandlerContext<NS, EventOf<_ED>>) => Effect.Effect<A, E1, Scope.Scope | R1>,
     options: TaskOptionsWith<NS, EventOf<_ED>, A, E1, "onSuccess" | "onFailure">,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /** One state; the run cannot fail: `onSuccess` is required. */
-  task<NS extends StateNameOf<_SD>, A, R1>(
+  task<NS extends StateNameOf<_SD, Final>, A, R1>(
     state: TaggedOrConstructor<NS>,
     run: (ctx: StateHandlerContext<NS, EventOf<_ED>>) => Effect.Effect<A, never, Scope.Scope | R1>,
     options: TaskOptionsWith<NS, EventOf<_ED>, A, never, "onSuccess">,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /** One state; the run succeeds with an event and can fail: `onFailure` is required. */
-  task<NS extends StateNameOf<_SD>, A, E1, R1>(
+  task<NS extends StateNameOf<_SD, Final>, A, E1, R1>(
     state: TaggedOrConstructor<NS>,
     run: (
       ctx: StateHandlerContext<NS, EventOf<_ED>>,
     ) => EventRun<A, E1, Scope.Scope | R1, EventOf<_ED>>,
     options: TaskOptionsWith<NS, EventOf<_ED>, A, E1, "onFailure">,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /** One state; the run succeeds with an event and cannot fail: no handler is required. */
-  task<NS extends StateNameOf<_SD>, A, R1>(
+  task<NS extends StateNameOf<_SD, Final>, A, R1>(
     state: TaggedOrConstructor<NS>,
     run: (
       ctx: StateHandlerContext<NS, EventOf<_ED>>,
     ) => EventRun<A, never, Scope.Scope | R1, EventOf<_ED>>,
     options: TaskOptions<NS, EventOf<_ED>, A, never>,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output>;
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final>;
   /* eslint-disable @typescript-eslint/no-explicit-any -- overload implementation */
   task(
     stateOrStates: any,
     run: any,
     options: any,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     return this.registerTask(stateOrStates, run, options, "task");
   }
   /* eslint-enable @typescript-eslint/no-explicit-any */
@@ -1177,20 +1204,11 @@ export class Machine<
     run: any,
     options: any,
     method: "task" | "timeout",
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     const handler = Effect.fn("effect-machine.task")(function* (
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       ctx: StateHandlerContext<any, any>,
     ) {
-      // The state scope that the runtime forks this handler into names its entry.
-      // Read it before `run`, which can provide a scope of its own.
-      const owner = yield* Effect.scope;
-      const sendOwned = ctx.self._sendOwned;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const send = (event: any) => {
-        if (sendOwned === undefined) return ctx.self.send(event);
-        return sendOwned(owner, event);
-      };
       yield* emitTaskInspection({
         actorId: ctx.actorId,
         generation: ctx.generation,
@@ -1214,7 +1232,7 @@ export class Machine<
         if (options.onSuccess !== undefined) {
           successEvent = options.onSuccess(exit.value, ctx);
         }
-        yield* send(successEvent);
+        yield* ctx.self.send(successEvent);
         yield* Effect.yieldNow;
         return;
       }
@@ -1252,7 +1270,7 @@ export class Machine<
         error: Cause.pretty(cause),
       });
       if (options.onFailure !== undefined) {
-        yield* send(options.onFailure(error, ctx));
+        yield* ctx.self.send(options.onFailure(error, ctx));
         yield* Effect.yieldNow;
         return;
       }
@@ -1293,10 +1311,10 @@ export class Machine<
    *   })
    * ```
    */
-  timeout<NS extends StateNameOf<_SD>>(
+  timeout<NS extends StateNameOf<_SD, Final>>(
     state: TaggedOrConstructor<NS>,
     config: TimeoutConfig<NS, EventOf<_ED>>,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     const stateTag = getTag(state);
     const duration = config.duration;
     const event = config.event;
@@ -1337,7 +1355,7 @@ export class Machine<
    */
   background<R1>(
     handler: StateEffectHandler<State, Event, Scope.Scope | R1>,
-  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R | R1, _SD, _ED, Input, Output, Final> {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (this.#backgroundEffects as any[]).push({
       handler: handler as unknown as BackgroundEffect<State, Event, R>["handler"],
@@ -1363,12 +1381,12 @@ export class Machine<
    *   .postpone(State.Connecting, [Event.Data, Event.Cmd]) // multiple events
    * ```
    */
-  postpone<NS extends StateNameOf<_SD>>(
+  postpone<NS extends StateNameOf<_SD, Final>>(
     state: TaggedOrConstructor<NS>,
     events:
       | TaggedOrConstructor<EventNameOf<_ED>>
       | ReadonlyArray<TaggedOrConstructor<EventNameOf<_ED>>>,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output, Final> {
     const stateTag = getTag(state);
     const eventList = toReadonlyArray(events);
     for (const ev of eventList) {
@@ -1380,18 +1398,52 @@ export class Machine<
 
   // ---- final ----
 
+  /**
+   * The machine stops when it enters this state; `output` makes its result. A final state
+   * has no handlers: a later call that names it does not compile, and an earlier one makes
+   * `.final` throw a `FinalStateError`.
+   */
   final<Tagged extends TaggedOrConstructor<StateOf<_SD>>>(
     state: Tagged,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output | TaggedValue<State, Tagged>>;
+  ): Machine<
+    State,
+    Event,
+    R,
+    _SD,
+    _ED,
+    Input,
+    Output | TaggedValue<State, Tagged>,
+    Final | TagOf<TaggedValue<State, Tagged>>
+  >;
   final<Tagged extends TaggedOrConstructor<StateOf<_SD>>, O>(
     state: Tagged,
     output: (ctx: FinalContext<TaggedValue<State, Tagged>>) => O,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output | O>;
+  ): Machine<
+    State,
+    Event,
+    R,
+    _SD,
+    _ED,
+    Input,
+    Output | O,
+    Final | TagOf<TaggedValue<State, Tagged>>
+  >;
   final<NS extends StateNameOf<_SD>, O>(
     state: TaggedOrConstructor<NS>,
     output?: (ctx: FinalContext<NS>) => O,
-  ): Machine<State, Event, R, _SD, _ED, Input, Output | NS | O> {
+  ): Machine<State, Event, R, _SD, _ED, Input, Output | NS | O, Final | NS["_tag"]> {
     const stateTag = getTag(state);
+    if (
+      this.#transitionIndex.has(stateTag) ||
+      this.#immediateIndex.has(stateTag) ||
+      this.#spawnIndex.has(stateTag) ||
+      this.#postponeRules.some((rule) => rule.stateTag === stateTag)
+    ) {
+      throw FinalStateError.make({
+        tag: stateTag,
+        message: `"${stateTag}" is final, but it has handlers. They can never run: remove them.`,
+      });
+    }
     this.#finalStates.add(stateTag);
     if (output === undefined) {
       this.#finalOutputs.set(stateTag, (finalState) => finalState);
@@ -1400,7 +1452,7 @@ export class Machine<
         output({ state: finalState as unknown as NS }),
       );
     }
-    return this as Machine<State, Event, R, _SD, _ED, Input, Output | NS | O>;
+    return this as Machine<State, Event, R, _SD, _ED, Input, Output | NS | O, Final | NS["_tag"]>;
   }
 
   // ---- build ----
