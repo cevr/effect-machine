@@ -1,4 +1,5 @@
 import { Cause, Deferred, Effect, Exit, Option, Scope, Stream, SubscriptionRef } from "effect";
+import { dual } from "effect/Function";
 
 import type { ActorRef } from "./actor.js";
 import * as Machine from "./machine.js";
@@ -201,3 +202,40 @@ export const make = Effect.fn("effect-machine.actorHost.make")(function* <
   );
   return { host, acquire } satisfies ActorHost<Input, S, E, Output, Failure, HostInput>;
 });
+
+/**
+ * Run `handler` with the output of a hosted actor, then keep the actor. The actor stays for its
+ * consumers, with its final state, until the scope of the host closes.
+ *
+ * An actor that is stopped has no output, so `handler` does not run. A defect of the actor is a
+ * defect here.
+ *
+ * @example
+ * ```ts
+ * payingHost.host(lease).pipe(ActorHost.onOutput((output) => checkout.send(Event.Paid(output))))
+ * ```
+ */
+export const onOutput: {
+  <Output, A, Failure, Services>(
+    handler: (output: Output) => Effect.Effect<A, Failure, Services>,
+  ): <S extends { readonly _tag: string }, E, HostFailure, HostServices>(
+    hosted: Effect.Effect<ActorRef<S, E, Output>, HostFailure, HostServices>,
+  ) => Effect.Effect<never, Failure | HostFailure, Services | HostServices>;
+  <S extends { readonly _tag: string }, E, Output, HostFailure, HostServices, A, Failure, Services>(
+    hosted: Effect.Effect<ActorRef<S, E, Output>, HostFailure, HostServices>,
+    handler: (output: Output) => Effect.Effect<A, Failure, Services>,
+  ): Effect.Effect<never, Failure | HostFailure, Services | HostServices>;
+} = dual(
+  2,
+  <S extends { readonly _tag: string }, E, Output, HostFailure, HostServices, A, Failure, Services>(
+    hosted: Effect.Effect<ActorRef<S, E, Output>, HostFailure, HostServices>,
+    handler: (output: Output) => Effect.Effect<A, Failure, Services>,
+  ): Effect.Effect<never, Failure | HostFailure, Services | HostServices> =>
+    Effect.gen(function* () {
+      const actor = yield* hosted;
+      const exit = yield* actor.awaitExit;
+      if (exit._tag === "Final") yield* handler(exit.output);
+      if (exit._tag === "Defect") return yield* Effect.die(Cause.squash(exit.cause));
+      return yield* Effect.never;
+    }),
+);

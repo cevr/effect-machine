@@ -74,6 +74,7 @@ export {
   ActorSystemKey,
   ActorSystem as ActorSystemService,
   ActorScope,
+  isExited,
   Default as ActorSystemDefault,
 } from "./actor.js";
 

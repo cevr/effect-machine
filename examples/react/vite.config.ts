@@ -17,6 +17,6 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
-    include: ["src/**/*.perf.tsx"],
+    include: ["src/**/*.perf.tsx", "src/**/*.test.tsx"],
   },
 });

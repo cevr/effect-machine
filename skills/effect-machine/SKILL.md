@@ -355,6 +355,10 @@ machine.spawn(S.Active, ({ self }) =>
 );
 ```
 
+### ActorHost.onOutput — a hosted child reports to its owner
+
+`host.host(input).pipe(ActorHost.onOutput((output) => self.send(E.ChildDone({ output }))))`: runs the handler with the output, then keeps the final actor for its readers until the scope closes. Do not write `awaitOutput` + `catchTag("ActorStoppedError")` + `Effect.never` by hand. `isExited(lifecycle)` is the check for final, stopped or defected.
+
 ## Lifecycle
 
 **A state that is saved or sent: `State.serializable(states, { shared })`.** Every field must encode to JSON. `Schema.fromJsonString(MyState)` is the codec to text. Replace `Schema.Date` by `DateFromString`, `Schema.UndefinedOr` and `Schema.optional` by `NullOr` or `optionalKey`, `Schema.Unknown` by `Schema.Json`; keep leases, signals and functions in a service or the input. The encoded form is the one of `State`, so old snapshots load. `assertLaws` checks each visited state with the law `persist`.

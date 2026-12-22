@@ -106,6 +106,20 @@ Consumers receive `ActorHostClosedError` before actor cleanup starts. An acquisi
 
 `host` has no error channel: its type is `Effect<ActorRef, never, Scope>`, so the spawn handler needs no error policy.
 
+`ActorHost.onOutput` gives the output of the hosted actor to its owner, one time, and then keeps the actor. Consumers still read the final state until the scope of the host closes:
+
+```ts
+machine.spawn(State.Paying, ({ self, state }) =>
+  Effect.flatMap(PayingHost, (paying) => paying.host(state.lease)).pipe(
+    ActorHost.onOutput((output) => self.send(Event.Paid({ output }))),
+  ),
+);
+```
+
+A stopped actor has no output, so the handler does not run. A defect of the actor is a defect of the host effect. To end the host with a session, race it: `Effect.raceFirst(hosted, sessionEnded)`.
+
+`isExited(lifecycle)` tells whether an actor is final, stopped or defected.
+
 - A factory failure goes to consumers through `acquire`, and stays shared until the hosting scope closes. The `host` wait then parks until its generation closes, and is interrupted there. The parent state stays where it is. Only a cause made of typed failures parks. A factory cause with a defect or an interruption ends `host` with that cause, its typed failures made defects. If that cause holds a defect, or a typed failure and an interruption, the parent ends with a `Defect` lifecycle. A cause made only of interruptions ends the spawn, and the parent stays in its state. Handle an expected factory failure where it is acquired, for example with an event to the parent.
 - A `host` call after the host service closed dies with `ActorHostClosedError`.
 - An overlapping `host` dies with `ActorHostOccupiedError`, including while the previous actor is still being cleaned up.
