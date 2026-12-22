@@ -51,6 +51,12 @@ export class NoReplyError extends Schema.TaggedError<NoReplyError>()("NoReplyErr
   eventTag: Schema.String,
 }) {}
 
+/** A state has no handler for an event, and the machine has the policy `onUnhandled: "fail"` */
+export class UnhandledEventError extends Schema.TaggedError<UnhandledEventError>()(
+  "UnhandledEventError",
+  { state: Schema.String, event: Schema.String },
+) {}
+
 /** Persistence adapter operation failed */
 export class PersistenceError extends Schema.TaggedError<PersistenceError>()("PersistenceError", {
   message: Schema.String,

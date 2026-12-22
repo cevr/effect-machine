@@ -97,6 +97,39 @@ export const graph = <S extends Tagged, E extends Tagged>(
   };
 };
 
+/** The defects that `Machine.audit` can see in the registrations. */
+export interface MachineAudit<StateTag extends string, EventTag extends string> {
+  /** The events with no handler in any state. An event that only some states ignore is not here. */
+  readonly unhandledEvents: ReadonlyArray<EventTag>;
+  /** The states that are not final and have no handler and no eventless transition. */
+  readonly stuckStates: ReadonlyArray<StateTag>;
+}
+
+/**
+ * Find dead events and trap states in the registrations. It runs no code of the machine, so one
+ * test can check every machine of an app.
+ *
+ * A handler that always returns to its own state counts as a way out here, because its target is
+ * not known. `Machine.explore` finds that state too.
+ *
+ * @example
+ * ```ts
+ * expect(Machine.audit(machine)).toEqual({ unhandledEvents: [], stuckStates: [] });
+ * ```
+ */
+export const audit = <S extends Tagged, E extends Tagged>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- accept every machine, as Machine.definition does
+  machine: Machine<S, E, any, any, any, any, any>,
+): MachineAudit<S["_tag"], E["_tag"]> => {
+  const { edges, events, states } = graph(machine);
+  const handled = new Set(edges.map((edge) => edge.event));
+  const left = new Set(edges.map((edge) => edge.from));
+  return {
+    unhandledEvents: events.filter((event) => !handled.has(event)),
+    stuckStates: states.filter(({ final, tag }) => !final && !left.has(tag)).map(({ tag }) => tag),
+  };
+};
+
 /** The events to try, and the limits of the walk. */
 export type ExploreOptions<S, E, Input> = ReplayOptions<S, Input> & {
   /**

@@ -10,10 +10,17 @@
  */
 import { Cause, Effect, Exit, Scope } from "effect";
 
-import type { Machine, MachineRef, HandlerContext } from "../machine.js";
+import { UnhandledEventError } from "../errors.js";
+import type { Machine, MachineRef, HandlerContext, UnhandledPolicy } from "../machine.js";
 import type { ActorSystemService } from "../actor.js";
 import type { SpawnEffect, Transition } from "./machine-definition.js";
-import { isEffect, isReplyResult, isDeferReplyResult, INTERNAL_ENTER_EVENT } from "./utils.js";
+import {
+  isEffect,
+  isReplyResult,
+  isDeferReplyResult,
+  INTERNAL_ENTER_EVENT,
+  INTERNAL_INIT_EVENT,
+} from "./utils.js";
 import type { ReplyResult, DeferReplyResult } from "./utils.js";
 
 interface ExecutedStep<S, E> {
@@ -200,6 +207,8 @@ export interface ProcessEventHooks<S, E> {
   readonly onSpawnEffect?: (state: S) => Effect.Effect<void>;
   /** Called after transition completes */
   readonly onTransition?: (from: S, to: S, event: E) => Effect.Effect<void>;
+  /** Called when no handler took the event */
+  readonly onUnhandled?: (unhandled: UnhandledEventInfo<S, E>) => Effect.Effect<void>;
   /** Called when a transition handler or spawn effect fails with a defect */
   readonly onError?: (info: ProcessEventError<S, E>) => Effect.Effect<void>;
   /** Called when a forked spawn fiber defects — signals the runtime to set exitDeferred */
@@ -211,6 +220,13 @@ export interface GuardEvaluation<S, E> {
   readonly state: S;
   readonly event: E;
   readonly result: boolean;
+}
+
+export interface UnhandledEventInfo<S, E> {
+  readonly state: S;
+  readonly event: E;
+  /** `rejected`: the state has handlers for the event, but no guard passed. */
+  readonly reason: "no-handler" | "rejected";
 }
 
 export interface TransitionOperation<S, E> {
@@ -442,6 +458,53 @@ export const entryEffects = <
   return machine._findSpawnEffects(state._tag);
 };
 
+/** Report an event that no handler took, then apply the policy of the machine. */
+const applyUnhandled = Effect.fn("effect-machine.unhandled")(function* <
+  S extends { readonly _tag: string },
+  E extends { readonly _tag: string },
+>(
+  policy: UnhandledPolicy,
+  unhandled: UnhandledEventInfo<S, E>,
+  hooks: ProcessEventHooks<S, E> | undefined,
+) {
+  const { event, reason, state } = unhandled;
+  if (hooks?.onUnhandled !== undefined) yield* hooks.onUnhandled(unhandled);
+  if (reason === "rejected" || policy === "ignore") return;
+  const tags = { state: state._tag, event: event._tag };
+  if (policy === "warn") {
+    yield* Effect.logWarning("The state has no handler for the event").pipe(
+      Effect.annotateLogs(tags),
+    );
+    return;
+  }
+  const cause = Cause.die(UnhandledEventError.make(tags));
+  if (hooks?.onError !== undefined) {
+    yield* hooks.onError({ phase: "transition", state, event, cause });
+  }
+  return yield* Effect.failCause(cause);
+});
+
+/** The report of an event that no handler took, or undefined when nobody asks for it. */
+const reportUnhandled = <
+  S extends { readonly _tag: string },
+  E extends { readonly _tag: string },
+  R,
+>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  machine: Machine<S, E, R, any, any, any, any>,
+  state: S,
+  event: E,
+  hooks: ProcessEventHooks<S, E> | undefined,
+): Effect.Effect<void> | undefined => {
+  const policy = machine._onUnhandled;
+  if (policy === "ignore" && hooks?.onUnhandled === undefined) return undefined;
+  // The start of an actor takes an internal event to run the eventless transitions.
+  if (event._tag === INTERNAL_INIT_EVENT) return undefined;
+  let reason: UnhandledEventInfo<S, E>["reason"] = "rejected";
+  if (machine._findTransitions(state._tag, event._tag).length === 0) reason = "no-handler";
+  return applyUnhandled(policy, { state, event, reason }, hooks);
+};
+
 /**
  * Step a live actor: take the step, replace the state scope when the step entered a state, and
  * report to the hooks. The caller starts the effects of the new state.
@@ -461,16 +524,23 @@ export const processEventCoreImmediate = <
   hooks?: ProcessEventHooks<S, E>,
 ): ProcessEventResult<S, E> | Effect.Effect<ProcessEventResult<S, E>> => {
   const step = stepImmediate(machine, currentState, event, hooks);
-  if (isEffect(step)) return finishLater(step, currentState, event, stateScopeRef, hooks);
-  return finishStep(step, stateScopeRef, hooks);
+  if (isEffect(step)) return finishLater(machine, step, currentState, event, stateScopeRef, hooks);
+  return finishStep(machine, step, event, stateScopeRef, hooks);
 };
 
-const finishStep = <S, E>(
+const finishStep = <S extends { readonly _tag: string }, E extends { readonly _tag: string }, R>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  machine: Machine<S, E, R, any, any, any, any>,
   step: ProcessEventResult<S, E>,
+  event: E,
   stateScopeRef: { current: Scope.Closeable },
   hooks: ProcessEventHooks<S, E> | undefined,
 ): ProcessEventResult<S, E> | Effect.Effect<ProcessEventResult<S, E>> => {
-  if (!step.transitioned) return step;
+  if (!step.transitioned) {
+    const report = reportUnhandled(machine, step.previousState, event, hooks);
+    if (report === undefined) return step;
+    return Effect.as(report, step);
+  }
   // An update inside one state that nobody observes needs nothing more.
   if (!step.lifecycleRan && hooks?.onTransition === undefined) return step;
   return applyStep(step, stateScopeRef, hooks);
@@ -497,7 +567,9 @@ const applyStep = Effect.fnUntraced(function* <S, E>(
   return step;
 });
 
-const finishLater = <S, E>(
+const finishLater = <S extends { readonly _tag: string }, E extends { readonly _tag: string }, R>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  machine: Machine<S, E, R, any, any, any, any>,
   step: Effect.Effect<ProcessEventResult<S, E>>,
   currentState: S,
   event: E,
@@ -513,7 +585,7 @@ const finishLater = <S, E>(
         Effect.andThen(Effect.failCause(cause).pipe(Effect.orDie)),
       );
     }),
-    Effect.flatMap((result) => toEffect(finishStep(result, stateScopeRef, hooks))),
+    Effect.flatMap((result) => toEffect(finishStep(machine, result, event, stateScopeRef, hooks))),
   );
 
 /**

@@ -436,6 +436,18 @@ type StateNameOf<SD extends Record<string, Schema.Struct.Fields>, Final extends 
 type EventNameOf<ED extends Record<string, Schema.Struct.Fields>> = BrandedEvent &
   SchemaIdBrand<ED>;
 
+/**
+ * What a live actor does with an event that its state has no handler for.
+ *
+ * - `ignore`: nothing. This is the default.
+ * - `warn`: log a warning.
+ * - `fail`: stop with an `UnhandledEventError` defect. Use it in a test or in development.
+ *
+ * An inspector gets `@machine.unhandled` under every policy. A guard that refuses the event is a
+ * decision of the machine, so `warn` and `fail` do not apply to it.
+ */
+export type UnhandledPolicy = "ignore" | "warn" | "fail";
+
 export interface MakeConfig<
   SD extends Record<string, Schema.Struct.Fields>,
   ED extends Record<string, Schema.Struct.Fields>,
@@ -445,6 +457,7 @@ export interface MakeConfig<
   readonly state: MachineStateSchema<SD> & { Type: S };
   readonly event: MachineEventSchema<ED> & { Type: E };
   readonly initial: S;
+  readonly onUnhandled?: UnhandledPolicy | undefined;
 }
 
 export interface InputMakeConfig<
@@ -457,6 +470,7 @@ export interface InputMakeConfig<
   readonly state: MachineStateSchema<SD> & { Type: S };
   readonly event: MachineEventSchema<ED> & { Type: E };
   readonly initial: (input: Input) => S;
+  readonly onUnhandled?: UnhandledPolicy | undefined;
 }
 
 export interface FinalContext<State> {
@@ -513,11 +527,16 @@ export class Machine<
   readonly #spawnIndex: Map<string, Array<SpawnEffect<State, Event, R>>>;
 
   /** @internal */
+  readonly _onUnhandled: UnhandledPolicy;
+
+  /** @internal */
   constructor(
     initial: State | ((input: Input) => State),
     stateSchema: MachineStateSchema<_SD> & { readonly Type: State },
     eventSchema: MachineEventSchema<_ED> & { readonly Type: Event },
+    onUnhandled: UnhandledPolicy = "ignore",
   ) {
+    this._onUnhandled = onUnhandled;
     this.#initialization = MachineInitialization.make(initial);
     this.initial = MachineInitialization.staticValue(this.#initialization) as Input extends void
       ? State
@@ -1485,6 +1504,7 @@ export class Machine<
       config.initial,
       config.state,
       config.event,
+      config.onUnhandled,
     );
   }
 }
@@ -1860,7 +1880,7 @@ export const definition = <
 
 export { initialStep, initialStepSync, step, stepSync } from "./step.js";
 export type { InitialStep, StateEffect, Step, StepOutcome } from "./step.js";
-export { explore, exploreSync, graph } from "./graph.js";
+export { audit, explore, exploreSync, graph } from "./graph.js";
 export type {
   Exploration,
   ExploredEdge,
@@ -1868,6 +1888,7 @@ export type {
   ExploreOptions,
   GraphEdge,
   GraphState,
+  MachineAudit,
   MachineGraph,
 } from "./graph.js";
 

@@ -295,6 +295,8 @@ const registered = definition.states.flatMap((state) =>
 
 `Machine.step(machine, state, event)` gives one step without an actor: `state`, `outcome`, `transitions`, `stop`, `start`, `final`, `reply`. `Machine.explore(machine, { events, key?, maxStates? })` walks every reachable state: `states` (each with a shortest `path`), `edges`, `unreachable`, `deadEvents`, `notOffered`, `stuck`. `Machine.graph(machine)` lists states and edges without targets. `stepSync` and `exploreSync` are plain functions, for a machine without Effects in guards and handlers.
 
+`Machine.audit(machine)` gives `unhandledEvents` (no state handles them) and `stuckStates` (not final, no way out), from the registrations only. An inspector gets `@machine.unhandled` (`reason`: `no-handler` or `rejected`) for an event that no handler took. `Machine.make({ onUnhandled })` is `"ignore"` (default), `"warn"` or `"fail"` (an `UnhandledEventError` defect).
+
 `Machine.definition` reports registrations and names (`method`, `handlerName`, `guardName`, task names, spawn names), not targets. A spawn reports `options.name`, else the handler's function name. An `Effect.fn` handler has no function name: pass `{ name }` as the third `.spawn` argument. Use `Machine.replay` to find a target.
 
 ## Effect Atom

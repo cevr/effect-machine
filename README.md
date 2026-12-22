@@ -246,6 +246,14 @@ found.deadEvents; // events that nothing takes
 
 `Machine.explore` runs no tasks and no timers: offer the events that they send. Keep the fields of the states small, or give a `key`. See [the example](./examples/core/src/model-check.ts).
 
+Use `Machine.audit` to find dead events and trap states. It runs no code of the machine, so one test can check every machine of an app:
+
+```ts
+expect(Machine.audit(machine)).toEqual({ unhandledEvents: [], stuckStates: [] });
+```
+
+A live actor ignores an event that its state has no handler for. An inspector gets `@machine.unhandled` with the reason: `no-handler`, or `rejected` when no guard passed. Set `Machine.make({ ..., onUnhandled: "warn" })` to log it, or `"fail"` to stop the actor with an `UnhandledEventError` defect. The policy applies to live actors, not to `simulate` or `replay`, and not to an event that a guard refused.
+
 Use `Machine.graph` for the states and edges, and `Machine.definition` to list every registration (transitions, Effects, postpone and final rules) per state and per machine, for example in a coverage test. It reports names, not targets:
 
 ```ts

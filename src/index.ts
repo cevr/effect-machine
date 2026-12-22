@@ -15,6 +15,7 @@ export {
   MissingMatchHandlerError,
   NoReplyError,
   PersistenceError,
+  UnhandledEventError,
   VersionConflictError,
 } from "./errors.js";
 
@@ -109,6 +110,7 @@ export type {
   TaskEvent,
   TracingInspectorOptions,
   TransitionEvent,
+  UnhandledEvent,
 } from "./inspection.js";
 export {
   combineInspectors,

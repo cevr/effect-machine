@@ -382,7 +382,7 @@ yield * actor.start;
 - Spawn effects, background effects, timeouts do NOT run
 - Postpone rules respected (loop until stable)
 - Final state stops replay
-- Unhandled events silently skipped
+- Unhandled events silently skipped (`onUnhandled` applies to live actors only)
 
 ## Testing
 
@@ -418,7 +418,10 @@ const step = yield * Machine.step(machine, state, event); // step.state, step.ou
 const found = yield * Machine.explore(machine, { events: [E.Start, E.Done] });
 expect(found.states.filter(({ state }) => !isSafe(state))).toEqual([]);
 expect(found.unreachable).toEqual([]);
+expect(Machine.audit(machine)).toEqual({ unhandledEvents: [], stuckStates: [] });
 ```
+
+`Machine.audit` reads registrations only. A live actor ignores an event with no handler; set `onUnhandled: "warn"` or `"fail"` in `Machine.make` to see it, or read `@machine.unhandled` in an inspector.
 
 Offer the events that tasks and timers send too: `explore` runs no effects. Use `stepSync` and `exploreSync` when no guard or handler returns an Effect; they need no services.
 
