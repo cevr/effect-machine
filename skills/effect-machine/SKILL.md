@@ -47,6 +47,8 @@ S.Active.with(state); // pick target fields from source
 S.Active.with(state, { count: n + 1 }); // pick + override
 ```
 
+The source must be a state of the same schema. A field that the source does not have, or has with another type, is required in the second argument. For other data, call the constructor.
+
 **Type guards / matching:**
 
 ```ts

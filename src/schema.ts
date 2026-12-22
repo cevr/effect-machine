@@ -117,14 +117,35 @@ type VariantReplyBrand<Fields extends Schema.Struct.Fields> = Fields extends {
   ? ReplyTypeBrand<R>
   : unknown;
 
+/** The fields of a variant's value: everything but its tag. */
+type FieldNames<Variant> = Exclude<keyof Variant, "_tag">;
+
+/**
+ * Builds a variant from another value of the same schema: copies the fields that both
+ * have, then writes `fields` over them.
+ *
+ * `Name` is inferred from the keys of `fields` only (a source that is itself an `Omit`
+ * would give keys too), and the source must have every field that `fields` does not give. So each field of the result has one checked origin.
+ * `Pick` and not `Partial`: `Partial` also accepts `undefined` for a required field.
+ *
+ * The first overload is the second one without `fields`. It has no type parameter, which
+ * makes the most frequent call cheaper to check.
+ */
+interface VariantWith<Variant, Brand> {
+  (source: Omit<Variant, "_tag"> & Brand): Variant & Brand;
+  <Name extends FieldNames<Variant>>(
+    source: Omit<Variant, NoInfer<Name> | "_tag"> & Brand,
+    fields: Pick<Variant, Name>,
+  ): Variant & Brand;
+}
+
 /**
  * Constructor functions for each variant.
  * Empty structs: plain values with `_tag`: `State.Idle`
  * Non-empty structs require args: `State.Loading({ url })`
  *
- * Each variant also has a `with` method for constructing from a source object,
- * copying matching fields and overriding with a partial.
- * The source type uses `object` to accept branded state types without index signature issues.
+ * Each variant also has a `with` method for constructing from another value of the
+ * same schema; see {@link VariantWith}.
  * Reply-bearing variants carry ReplyTypeBrand<R> for ask() type inference.
  */
 type VariantConstructors<D extends Record<string, Schema.Struct.Fields>, Brand> = {
@@ -132,15 +153,12 @@ type VariantConstructors<D extends Record<string, Schema.Struct.Fields>, Brand> 
     ? TaggedStructType<K, D[K]> &
         Brand &
         VariantReplyBrand<D[K]> & {
-          readonly with: (source: object) => TaggedStructType<K, D[K]> & Brand;
+          readonly with: (source: Brand) => TaggedStructType<K, D[K]> & Brand;
         }
     : ((
         args: Schema.Struct.Type<PayloadFields<D[K]>>,
       ) => TaggedStructType<K, D[K]> & Brand & VariantReplyBrand<D[K]>) & {
-        readonly with: (
-          source: object,
-          partial?: Partial<Schema.Struct.Type<PayloadFields<D[K]>>>,
-        ) => TaggedStructType<K, D[K]> & Brand;
+        readonly with: VariantWith<TaggedStructType<K, D[K]>, Brand>;
         readonly _tag: K;
       };
 };
@@ -154,10 +172,24 @@ type SharedKeys<D extends Record<string, Schema.Struct.Fields>> = keyof D[keyof 
   string;
 
 /**
+ * The shared fields, each with the type that every variant accepts. A key that has
+ * types with nothing in common (`string` here, `number` there) becomes `never`.
+ */
+type SharedFields<D extends Record<string, Schema.Struct.Fields>> = {
+  readonly [Key in SharedKeys<D>]: {
+    readonly [K in keyof D & string]: (
+      value: TaggedStructType<K, D[K]>[Key & keyof TaggedStructType<K, D[K]>],
+    ) => void;
+  }[keyof D & string] extends (value: infer Value) => void
+    ? Value
+    : never;
+};
+
+/**
  * Pattern matching cases type
  */
-type MatchCases<D extends Record<string, Schema.Struct.Fields>, R> = {
-  readonly [K in keyof D & string]: (value: TaggedStructType<K, D[K]>) => R;
+type MatchCases<D extends Record<string, Schema.Struct.Fields>, Brand, R> = {
+  readonly [K in keyof D & string]: (value: TaggedStructType<K, D[K]> & Brand) => R;
 };
 
 /**
@@ -181,21 +213,21 @@ interface MachineSchemaBase<D extends Record<string, Schema.Struct.Fields>, Bran
    */
   readonly $match: {
     // Curried: $match(cases)(value)
-    <R>(cases: MatchCases<D, R>): (value: VariantsUnion<D> & Brand) => R;
+    <R>(cases: MatchCases<D, Brand, R>): (value: VariantsUnion<D> & Brand) => R;
     // Uncurried: $match(value, cases)
-    <R>(value: VariantsUnion<D> & Brand, cases: MatchCases<D, R>): R;
+    <R>(value: VariantsUnion<D> & Brand, cases: MatchCases<D, Brand, R>): R;
   };
 
   /**
-   * Copy fields from `source` into the same variant, overriding with `partial`.
+   * Copy fields from `source` into the same variant, overriding with `fields`.
    * Preserves the specific variant subtype in the return.
    *
-   * The partial accepts fields common to all variants, so it works safely
+   * `fields` accepts fields common to all variants, so it works safely
    * when `S` is a generic type parameter (e.g., `<S extends MyState>`).
    *
    * @example
    * ```ts
-   * // Per-variant field update — partial accepts that variant's fields
+   * // Per-variant field update — `fields` accepts that variant's fields
    * const next = MyState.Streaming.with(state, { draft: newDraft })
    *
    * // Cross-variant shared field — works with generic state
@@ -203,9 +235,9 @@ interface MachineSchemaBase<D extends Record<string, Schema.Struct.Fields>, Bran
    *   MyState.with(state, { queue })
    * ```
    */
-  readonly with: <S extends VariantsUnion<D> & Brand>(
+  readonly with: <S extends VariantsUnion<D> & Brand, Name extends SharedKeys<D> = never>(
     source: S,
-    partial?: Partial<Record<SharedKeys<D>, unknown>>,
+    fields?: Pick<SharedFields<D>, Name>,
   ) => S;
 }
 

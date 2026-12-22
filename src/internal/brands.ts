@@ -16,14 +16,19 @@ export type BrandedEvent = { readonly _tag: string } & EventBrand;
 // String-based schema branding (ties brand to specific schema definition)
 type SchemaIdTypeId = "effect-machine/SchemaIdTypeId";
 
+declare const SchemaDefinition: unique symbol;
+
 /**
  * Brand that captures the schema definition type D.
  * Two schemas with identical definition shapes will have compatible brands.
  * Different definitions = incompatible brands.
  */
 export interface SchemaIdBrand<
-  _D extends Record<string, unknown>,
-> extends Brand.Brand<SchemaIdTypeId> {}
+  D extends Record<string, unknown>,
+> extends Brand.Brand<SchemaIdTypeId> {
+  /** Type only. Without a use of `D`, the brands of all schemas are the same type. */
+  readonly [SchemaDefinition]?: (definition: D) => D;
+}
 
 /**
  * Full state brand: combines base state brand with schema-specific brand

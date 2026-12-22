@@ -75,6 +75,8 @@ State.Idle.with(anyState); // → { _tag: "Idle" }
 const updated = MyState.with(state, { queue: newQueue });
 ```
 
+The source must be a state of the same schema. A field that the source does not have, or has with another type, is required in the second argument. For other data, call the constructor: `State.Active({ count: 0 })`.
+
 ## Effect Services
 
 ```ts
