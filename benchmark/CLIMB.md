@@ -202,7 +202,7 @@ Millions of CPU instructions, each case 8 times in a process, median of 9 rounds
 | task-round-trip          |            28011 |           16825 | 17090 |             -39.0% |
 | spawn-start-stop         |            17999 |           17310 | 17108 |              -5.0% |
 
-The host was busy (load 39 to 62). `subscribe-unsubscribe` runs the same code after the climb and now, and differs by 2.4%.
+Two copies of the version after the climb differ by at most 0.1% (21 rounds), so the 1.5 to 2.5% more for `subscribe-unsubscribe`, `forty-state-send` and `task-round-trip` is real. For the first two it is a fixed cost of a process, not of an operation: with 4 times the operations it stays at 0.10 to 0.15 thousand million instructions, which is then 1%. From 8 to 32 repeats, `subscribe-unsubscribe` adds 6351 now and 6362 after the climb, and `forty-state-send` 9114 and 9089. It is probably the compiler of the engine; that was not proven.
 
 ## Rejected at run time
 
