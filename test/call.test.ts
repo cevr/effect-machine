@@ -1,5 +1,5 @@
 // @effect-diagnostics strictEffectProvide:off - tests are entry points
-import { Cause, Effect, Exit, Schema } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Schema } from "effect";
 
 import { ActorSystemDefault, ActorSystemService, Machine, State, Event } from "../src/index.js";
 import { describe, expect, it, yieldFibers } from "effect-bun-test";
@@ -72,6 +72,37 @@ describe("ActorRef.call", () => {
 
       expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain("boom");
     }).pipe(Effect.provide(ActorSystemDefault)),
+  );
+
+  it.scopedLive("a defect of a handler answers the requests that wait behind it", () =>
+    Effect.gen(function* () {
+      const RequestEvent = Event({ Break: {}, Read: Event.reply({}, Schema.Finite) });
+      const release = yield* Deferred.make<void>();
+      const machine = Machine.make({
+        state: TestState,
+        event: RequestEvent,
+        initial: TestState.Active({ value: 1 }),
+      })
+        .on(TestState.Active, RequestEvent.Break, () =>
+          Deferred.await(release).pipe(Effect.andThen(Effect.die("boom"))),
+        )
+        .on(TestState.Active, RequestEvent.Read, ({ state }) => Machine.reply(state, state.value));
+      const actor = yield* Machine.spawn(machine);
+      yield* actor.start;
+
+      yield* actor.send(RequestEvent.Break);
+      const call = yield* Effect.forkChild(actor.call(RequestEvent.Read));
+      const ask = yield* Effect.forkChild(Effect.flip(actor.ask(RequestEvent.Read)));
+      yield* yieldFibers;
+      yield* Deferred.succeed(release, undefined);
+
+      expect(yield* Fiber.join(call)).toMatchObject({
+        newState: { _tag: "Active", value: 1 },
+        transitioned: false,
+      });
+      expect((yield* Fiber.join(ask))._tag).toBe("NoReplyError");
+      expect((yield* actor.awaitExit)._tag).toBe("Defect");
+    }),
   );
 
   it.scopedLive("returns ProcessEventResult for non-matching event", () =>

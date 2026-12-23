@@ -363,7 +363,7 @@ export interface ProcessQueuedResult<S, E> {
  *
  * @internal
  */
-export const createRuntime = Effect.fnUntraced(function* <
+const allocateRuntime = Effect.fnUntraced(function* <
   S extends { readonly _tag: string },
   E extends { readonly _tag: string },
   R,
@@ -854,6 +854,27 @@ export const createRuntime = Effect.fnUntraced(function* <
   };
 });
 
+/** `allocateRuntime` with a span when somebody inspects the actor. @internal */
+// @effect-diagnostics-next-line missingPipeableSignature:off -- Internal fixed-arity constructor.
+export const createRuntime = <
+  S extends { readonly _tag: string },
+  E extends { readonly _tag: string },
+  R,
+>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- wide acceptance for Machine type params
+  machine: Machine<S, E, R, any, any, any, any>,
+  system: ActorSystemService,
+  config: RuntimeConfig<S, E>,
+) => {
+  const allocated = allocateRuntime(machine, system, config);
+  if (config.hooks?.reports?.() === undefined) return allocated;
+  return allocateTraced(allocated);
+};
+
+const allocateTraced = Effect.fn("effect-machine.runtime.create")(
+  <A, R>(allocated: Effect.Effect<A, never, R>) => allocated,
+);
+
 /**
  * Build the runtime handle.
  * Shared between initial-final and normal paths.
@@ -1004,12 +1025,6 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
   const isStale = (queued: EventQueued): boolean =>
     queued._tag === "send" && queued.owner !== undefined && queued.owner !== stateScopeRef.current;
 
-  // The hooks of an event that nobody inspects. Without the reports, a transition can stay synchronous.
-  const errorHooks: ProcessEventHooks<S, E> = {
-    onError: hooks?.onError,
-    onSpawnDefect: hooks?.onSpawnDefect,
-  };
-
   interface Processed {
     readonly shouldStop: boolean;
     readonly stateChanged: boolean;
@@ -1058,23 +1073,18 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
     currentState: S,
     queued: EventQueued,
   ): Processed | Effect.Effect<Processed, never, R> => {
-    let eventHooks = hooks;
-    if (hooks?.isObserved?.() === false) eventHooks = errorHooks;
-
     // Process event through core
     const processing = processEventCoreImmediate(
       machine,
       currentState,
       queued.event,
       stateScopeRef,
-      eventHooks,
+      hooks,
     );
     if (isEffect(processing)) {
-      return Effect.flatMap(processing, (result) =>
-        toEffect(applyResult(queued, result, eventHooks)),
-      );
+      return Effect.flatMap(processing, (result) => toEffect(applyResult(queued, result)));
     }
-    return applyResult(queued, processing, eventHooks);
+    return applyResult(queued, processing);
   };
 
   const writeResult = (result: ProcessEventResult<S, E>): Effect.Effect<void> => {
@@ -1088,21 +1098,22 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
     });
   };
 
+  /** Asked after the write: a reader of the state can attach an inspector there. */
+  const hasEntry = (result: ProcessEventResult<S, E>): boolean =>
+    result.lifecycleRan && hasEntryWork(machine, result.newState, hooks);
+
   // Apart from `applyResult`: with both in one function, `send` costs 1 to 2% more.
   const applyCall = (
     queued: Extract<EventQueued, { readonly _tag: "call" }>,
     result: ProcessEventResult<S, E>,
-    eventHooks: typeof hooks,
   ): Processed | Effect.Effect<Processed, never, R> => {
     const processed = { shouldStop: false, stateChanged: result.lifecycleRan, result };
     if (!result.transitioned) {
       Deferred.doneUnsafe(queued.reply, Exit.succeed(result));
       return processed;
     }
-    if (result.lifecycleRan && hasEntryWork(machine, result.newState, eventHooks)) {
-      return settleQueued(queued, result, eventHooks);
-    }
     return Effect.flatMap(writeResult(result), () => {
+      if (hasEntry(result)) return settleWritten(queued, result);
       notifyStateListeners(listeners, result.newState);
       const saved = lifecycle?.onStateChange?.(result, queued.event) ?? Effect.void;
       return Effect.flatMap(saved, () => {
@@ -1115,16 +1126,13 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
   const applyResult = (
     queued: EventQueued,
     result: ProcessEventResult<S, E>,
-    eventHooks: typeof hooks,
   ): Processed | Effect.Effect<Processed, never, R> => {
-    if (queued._tag === "call" && !result.isFinal) return applyCall(queued, result, eventHooks);
-    if (queued._tag !== "send" || result.isFinal) return settleQueued(queued, result, eventHooks);
+    if (queued._tag === "call" && !result.isFinal) return applyCall(queued, result);
+    if (queued._tag !== "send" || result.isFinal) return settleQueued(queued, result);
     const processed = { shouldStop: false, stateChanged: result.lifecycleRan, result };
     if (!result.transitioned) return processed;
-    if (result.lifecycleRan && hasEntryWork(machine, result.newState, eventHooks)) {
-      return settleQueued(queued, result, eventHooks);
-    }
     return Effect.flatMap(writeResult(result), () => {
+      if (hasEntry(result)) return settleWritten(queued, result);
       notifyStateListeners(listeners, result.newState);
       const saved = lifecycle?.onStateChange?.(result, queued.event);
       if (isEffect(saved)) {
@@ -1138,22 +1146,24 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
     });
   };
 
-  const settleQueued = Effect.fnUntraced(function* (
+  const settleQueued = (
     queued: EventQueued,
     result: ProcessEventResult<S, E>,
-    eventHooks: typeof hooks,
+  ): Effect.Effect<Processed, never, R> => {
+    if (!result.transitioned) return settleWritten(queued, result);
+    return Effect.flatMap(writeResult(result), () => settleWritten(queued, result));
+  };
+
+  /** Enter the written state, tell the readers, and answer the request. */
+  const settleWritten = Effect.fnUntraced(function* (
+    queued: EventQueued,
+    result: ProcessEventResult<S, E>,
   ) {
     const event = queued.event;
 
-    // Update state if transitioned
     if (result.transitioned) {
-      yield* writeResult(result);
       // A final state owns no effects: the loop stops after this event.
-      if (
-        result.lifecycleRan &&
-        !result.isFinal &&
-        hasEntryWork(machine, result.newState, eventHooks)
-      ) {
+      if (!result.isFinal && hasEntry(result)) {
         yield* enterState(
           machine,
           result.newState,
@@ -1161,7 +1171,7 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
           stateScopeRef.current,
           system,
           actorId,
-          eventHooks,
+          hooks,
           generation,
         );
       }
