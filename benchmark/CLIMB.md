@@ -184,6 +184,26 @@ Allocations (`bench:allocations`, bytes for each operation):
 | task-round-trip          |  63003 |  32526 | -48.4% |
 | spawn-start-stop         | 174146 | 156287 | -10.3% |
 
+## Reports for a late inspector
+
+Step 2 asked once for each event whether somebody inspects the actor, so an inspector that joined during an event missed the rest of it. The runtime now asks before each report. Step 11 now applies only when nobody inspects the actor.
+
+Millions of CPU instructions, each case 8 times in a process, median of 9 rounds, concurrent JIT and GC threads off:
+
+| Case                     | Before the climb | After the climb |   Now | Now against before |
+| ------------------------ | ---------------: | --------------: | ----: | -----------------: |
+| simulate                 |             7406 |            7399 |  7341 |              -0.9% |
+| actor-send               |            39268 |            7596 |  7541 |             -80.8% |
+| actor-call               |            13494 |            4362 |  4303 |             -68.1% |
+| actor-send-1-subscribers |            43514 |            8555 |  8534 |             -80.4% |
+| actor-send-8-subscribers |            63205 |            9972 |  9913 |             -84.3% |
+| subscribe-unsubscribe    |             4741 |            4433 |  4539 |              -4.3% |
+| forty-state-send         |            27152 |            5289 |  5417 |             -80.0% |
+| task-round-trip          |            28011 |           16825 | 17090 |             -39.0% |
+| spawn-start-stop         |            17999 |           17310 | 17108 |              -5.0% |
+
+The host was busy (load 39 to 62). `subscribe-unsubscribe` runs the same code after the climb and now, and differs by 2.4%.
+
 ## Rejected at run time
 
 | Change                                                          | Result                                                   | Reason                                                                                                  |
