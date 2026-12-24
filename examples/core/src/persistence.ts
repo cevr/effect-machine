@@ -1,11 +1,12 @@
 import { Effect, Option, Ref, Schema } from "effect";
 import { Event, Machine, State } from "effect-machine";
 
-const DraftState = State({
+const DraftState = State.serializable({
   Editing: { text: Schema.String },
   Saved: { text: Schema.String },
 });
 type DraftState = typeof DraftState.Type;
+const DraftText = Schema.fromJsonString(DraftState);
 
 const DraftEvent = Event({
   Change: { text: Schema.String },
@@ -24,14 +25,24 @@ export const draftMachine = Machine.make({
   .final(DraftState.Saved);
 
 export const persistenceProgram = Effect.gen(function* () {
-  const stored = yield* Ref.make<Option.Option<DraftState>>(Option.none());
+  const stored = yield* Ref.make<Option.Option<string>>(Option.none());
   const lifecycle = {
     recovery: {
-      resolve: () => Ref.get(stored),
+      resolve: () =>
+        Effect.flatMap(
+          Ref.get(stored),
+          Option.match({
+            onNone: () => Effect.succeedNone,
+            onSome: (text) => Effect.asSome(Effect.orDie(Schema.decodeEffect(DraftText)(text))),
+          }),
+        ),
     },
     durability: {
       save: (commit: { readonly nextState: DraftState }) =>
-        Ref.set(stored, Option.some(commit.nextState)),
+        Schema.encodeEffect(DraftText)(commit.nextState).pipe(
+          Effect.orDie,
+          Effect.flatMap((text) => Ref.set(stored, Option.some(text))),
+        ),
     },
   };
 

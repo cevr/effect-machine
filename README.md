@@ -85,6 +85,26 @@ An empty variant is a value such as `DownloadState.Idle`. A non-empty variant is
 
 The source must be a state of the same schema. The compiler requires each field of the target from the source, with the right type, or from `fields`. To start from other data, call the constructor: `DownloadState.Downloading({ url })`. Call `with` on one variant, not on a choice of two: write `failed ? State.A.with(state, fields) : State.B.with(state, fields)`, because TypeScript cannot call a union of generic functions.
 
+### Fields of every state
+
+Give a field that every state has once, as `shared`:
+
+```ts
+const OrderState = State(
+  {
+    Editing: {},
+    Paying: { amount: Schema.Finite },
+    Done: { paidAt: Schema.DateValid },
+  },
+  { shared: { orderId: Schema.String, tip: Schema.Finite } },
+);
+
+OrderState.Paying.with(state, { amount: 5 }); // copies `orderId` and `tip`
+OrderState.with(state, { tip: 2 }); // updates any state and keeps its type
+```
+
+The states stay flat: `state.orderId`. A state that declares a shared field again keeps its own schema for it.
+
 ## Effect is the composition layer
 
 Effect Machine does not add an action queue or a second context system.
@@ -99,6 +119,7 @@ Effect Machine does not add an action queue or a second context system.
 | Autonomous machine sequence           | `Machine.run` with `Effect.flatMap`          |
 | Interactive multi-phase flow          | Parent machine with child actors             |
 | Lazy child requested by consumers     | `ActorHost` in a parent state scope          |
+| Output of a hosted child              | `ActorHost.onOutput(handler)`                |
 
 Effect requirements remain in `R`. A machine cannot start until the application provides every required service. Effectful transition handlers must have `never` in their error channel. Convert expected failures to states or events.
 
@@ -155,6 +176,34 @@ The actor captures the Effect context during allocation. It keeps those services
 
 The options must give `onSuccess` unless `run` succeeds with an event of the machine. They must give `onFailure` unless `run` cannot fail. TypeScript rejects a call that misses a needed handler. To drop a handler, map the value to an event in `run`, or make the failure a defect with `Effect.orDie`. Read [Async work](./docs/async-work.md#task) for the compiler messages.
 
+When only one state uses the result, use `.invoke`. Its handlers give the next state, so there is no `Loaded` or `LoadFailed` event to declare, and no outside code can send one:
+
+```ts
+machine.invoke(State.Loading, ({ state }) => Effect.flatMap(Api, (api) => api.load(state.id)), {
+  onSuccess: ({ state, value }) => State.Ready.with(state, { value }),
+  onFailure: ({ state, error }) => State.Failed.with(state, { error }),
+});
+```
+
+The handlers run as a transition: `state` is the state at that time, with every update since the entry.
+
+### Restart one effect of a state
+
+`.reenter` restarts every effect of the state. To restart one of them when a value changes, and let the others go on, follow the state from a `.spawn`:
+
+```ts
+machine.spawn(State.Editing, ({ self }) =>
+  SubscriptionRef.changes(self.state).pipe(
+    Stream.map((state) => state.text),
+    Stream.changes,
+    Stream.switchMap((text) => Stream.fromEffect(check(text))),
+    Stream.runForEach((result) => self.send(Event.Checked(result))),
+  ),
+);
+```
+
+`Stream.switchMap` interrupts the old call. To keep the old call and drop the new one, use `FiberHandle.run(handle, check(text), { onlyIfMissing: true })`.
+
 ## Input, output, and composition
 
 ```ts
@@ -203,7 +252,9 @@ Use `actor.client` in a JavaScript callback or application that does not run ins
 import * as ActorAtom from "effect-machine/atom";
 
 const stateAtom = ActorAtom.make(actor);
-const countAtom = ActorAtom.select(stateAtom, (state) => state.count);
+const countAtom = ActorAtom.field(actor, "count");
+const doubleAtom = ActorAtom.select(stateAtom, (state) => state.count * 2);
+const canAddAtom = ActorAtom.canSync(actor, Event.Add); // a boolean
 ```
 
 The selected Atom stays writable. Writes send machine events. A selector publishes only when its selected value changes.
@@ -213,6 +264,16 @@ The React example uses `useAtomSuspense` and Motion. The Solid example uses `use
 Read [Atom and UI integration](./docs/atom-and-ui.md) and browse [all examples](./examples/README.md).
 
 ## Persistence, supervision, and inspection
+
+Declare a state that you save or send with `State.serializable`. Each field must encode to JSON; a field that does not is a type error, not a failed restore:
+
+```ts
+const DraftState = State.serializable({
+  Editing: { text: Schema.String, since: Schema.DateFromString },
+  Saved: { text: Schema.String },
+});
+const DraftText = Schema.fromJsonString(DraftState); // state to text, and back
+```
 
 - Recovery resolves state during actor startup.
 - Durability saves committed transitions.

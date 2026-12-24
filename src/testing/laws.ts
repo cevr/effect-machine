@@ -27,6 +27,7 @@ import type { InspectionEvent } from "../inspection.js";
 import { spawn } from "../machine.js";
 import type { Machine, MachineRef, ReplayOptions } from "../machine.js";
 import { initialStep, step as takeStep } from "../step.js";
+import { isSerializable } from "../schema.js";
 import type { InitialStep, Step } from "../step.js";
 import { OrderedScheduler } from "./settle.js";
 
@@ -48,6 +49,8 @@ interface Tagged {
  * - `stale`: an event that the effect of a left state sent does not arrive.
  * - `rest`: after each move the machine comes to rest. It does not send itself events for ever.
  * - `stuck`: each state that is not final has a way out.
+ * - `persist`: a state of `State.serializable` is the same after it was JSON text. A value that
+ *   its own schema refuses, or a schema that loses a part of it, breaks this law.
  */
 export type Law =
   | "step"
@@ -59,7 +62,8 @@ export type Law =
   | "postpone"
   | "stale"
   | "rest"
-  | "stuck";
+  | "stuck"
+  | "persist";
 
 /**
  * What happens to an actor, in order: an event, or a wait in ms on the test clock. The moves in
@@ -257,6 +261,10 @@ const same = (left: unknown, right: unknown, seen = new Set<object>()): boolean 
     )
   );
 };
+
+/** A variant without fields is a value that also has its own `with` function. */
+const withoutFunctions = (value: object): object =>
+  Object.fromEntries(Object.entries(value).filter(([, field]) => typeof field !== "function"));
 
 const show = (value: unknown): string => Formatter.format(value);
 
@@ -530,6 +538,22 @@ const runMachine = Effect.fn("effect-machine.testing.run")(function* <
     Effect.provideContext(modelContext),
   );
 
+  const { stateSchema } = machine;
+  const persist = Effect.fnUntraced(function* (state: S) {
+    if (!isSerializable(stateSchema)) return;
+    const text = Schema.fromJsonString(stateSchema as unknown as Schema.Codec<S>);
+    const loaded = yield* Schema.encodeEffect(text)(state).pipe(
+      Effect.flatMap(Schema.decodeEffect(text)),
+      Effect.exit,
+    );
+    if (Exit.isFailure(loaded)) {
+      report("persist", `${show(state)} does not go through JSON: ${Cause.pretty(loaded.cause)}`);
+    } else if (!same(withoutFunctions(loaded.value), withoutFunctions(state))) {
+      report("persist", `${show(state)} became ${show(loaded.value)} in JSON`);
+    }
+  });
+  yield* persist(first.state);
+
   /** Check one event that the actor finished. */
   const checkEvent = Effect.fnUntraced(function* (current: Observed<S, E>) {
     const { before, event, state, transitions } = current;
@@ -556,6 +580,7 @@ const runMachine = Effect.fn("effect-machine.testing.run")(function* <
       outcome: current.outcome ?? model.outcome,
     });
     states.push(...transitions.map(({ to }) => to));
+    for (const { to } of transitions) yield* persist(to);
     if (model.outcome === "stopped") {
       report("final", `${where}: the actor took the event in a final state`);
     } else if (model.outcome === "postponed") {

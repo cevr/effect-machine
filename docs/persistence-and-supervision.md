@@ -32,6 +32,19 @@ The lifecycle interface does not define a persistence backend. Build the backend
 
 See [`persistence.ts`](../examples/core/src/persistence.ts).
 
+## A state that fits in JSON
+
+`State.serializable` takes the same definition as `State`, and refuses a field that JSON cannot carry:
+
+- A field with a class instance, a function, a `Date`, `undefined` or `unknown` is a type error.
+- What an annotation hides from the types throws at the definition, with the path of the field.
+- `Schema.fromJsonString(MyState)` writes the state as text and reads it. `NaN` and `Infinity` survive.
+- The encoded form is the one of `State`, so a snapshot from before the change still loads.
+
+`assertLaws` adds the law `persist` for such a machine: each state that a run enters is the same after it was text. This finds a value that its own schema refuses.
+
+Put what cannot be written, such as a lease or an abort signal, in a service or in the input.
+
 ## Supervision
 
 Supervision restarts an actor after a defect:

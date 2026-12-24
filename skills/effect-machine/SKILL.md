@@ -49,6 +49,17 @@ S.Active.with(state, { count: n + 1 }); // pick + override
 
 The source must be a state of the same schema. A field that the source does not have, or has with another type, is required in the second argument. For other data, call the constructor.
 
+**Fields of every state** go in `shared`, not in a spread per state. States stay flat, and a state can declare a field again to narrow it:
+
+```ts
+const S = State(
+  { Editing: {}, Paying: { amount: Schema.Finite } },
+  { shared: { orderId: Schema.String } },
+);
+S.Paying.with(state, { amount: 5 }); // copies orderId
+S.with(state, { orderId: "o2" }); // any state; keeps its type
+```
+
 **Type guards / matching:**
 
 ```ts
@@ -152,6 +163,28 @@ machine.task(S.Loading, () => readCache, { onSuccess: (data) => E.Done({ data })
 ```
 
 A type parameter counts through its constraint: `<Ev extends typeof E.Error>` needs no `onSuccess`. An `any` error needs `onFailure`. An optional or `fn | undefined` handler does not count as given. A missing handler is a TS2769 error that prints the last (one-state) overload. `'LoadError' is not assignable to type 'never'` means that `run` can fail: give `onFailure`; if `onFailure` is there, give `onSuccess` for a non-event value. `'number' is not assignable to type '<event union>'` means that a value that must be an event is not one: give `onSuccess` for a non-event value of `run`. If the handlers that `run` needs are there, or the text names other types, check each given handler: it must accept the type that `run` gives it (the value or the error) and return an event of the machine. A TS7006 on a handler parameter has the same cause. On a list of states the error names the states argument instead. To drop a handler, map the value to an event in `run`, or use `Effect.orDie`.
+
+### invoke — the result goes to a state
+
+Prefer it to `.task` when only this state uses the result. Declare no `Succeeded` / `Failed` events.
+
+```ts
+machine.invoke(S.Applying, applyCard, {
+  onSuccess: ({ state, value }) => S.Applied.with(state, { balance: value }),
+  onFailure: ({ state, error }) => S.Failed.with(state, { error }),
+});
+```
+
+- `onSuccess` is required; `onFailure` is required unless the run cannot fail.
+- A handler returns a state, or an Effect of a state. Branch with `if`; there is no guard.
+- `state` is the state now, not at entry. In `.task` handlers it is the state at entry.
+- A handler that returns the same state does not run the call again.
+- In a test: `Machine.outcome(machine, applyCard, Result.succeed(20))` is the event for `Machine.step`, `explore` and `replay`.
+- An event that only a `.spawn` sends: publish the actor as `Pick<ActorRef<State, PublicEvent>, "send" | "can" | "snapshot" | "subscribe">`.
+
+### Restart one effect, not its siblings
+
+`.reenter` restarts every effect of the state. For one effect: `.spawn` with `SubscriptionRef.changes(self.state)`, `Stream.map` to the value, `Stream.changes`, then `Stream.switchMap` (newest wins) or `FiberHandle.run(handle, effect, { onlyIfMissing: true })` (first wins). Put the value in the result event and compare it in the handler: a result can already be in the queue when the value changes.
 
 ### background — machine-lifetime (not state-scoped)
 
@@ -322,7 +355,13 @@ machine.spawn(S.Active, ({ self }) =>
 );
 ```
 
+### ActorHost.onOutput — a hosted child reports to its owner
+
+`host.host(input).pipe(ActorHost.onOutput((output) => self.send(E.ChildDone({ output }))))`: runs the handler with the output, then keeps the final actor for its readers until the scope closes. Do not write `awaitOutput` + `catchTag("ActorStoppedError")` + `Effect.never` by hand. `isExited(lifecycle)` is the check for final, stopped or defected.
+
 ## Lifecycle
+
+**A state that is saved or sent: `State.serializable(states, { shared })`.** Every field must encode to JSON. `Schema.fromJsonString(MyState)` is the codec to text. Replace `Schema.Date` by `DateFromString`, `Schema.UndefinedOr` and `Schema.optional` by `NullOr` or `optionalKey`, `Schema.Unknown` by `Schema.Json`; keep leases, signals and functions in a service or the input. The encoded form is the one of `State`, so old snapshots load. `assertLaws` checks each visited state with the law `persist`.
 
 Recovery + Durability hooks for persistence. Passed via `lifecycle` option on `Machine.spawn` / `system.spawn`.
 
@@ -460,10 +499,12 @@ const stateAtom = ActorAtom.make(actor);
 const countAtom = ActorAtom.select(stateAtom, (state) => state.count);
 const lifecycleAtom = ActorAtom.lifecycle(actor);
 const transitionAtom = ActorAtom.latestTransition(actor);
-const canStartAtom = ActorAtom.can(actor, E.Start);
+const labelAtom = ActorAtom.field(actor, "label"); // one field, same Atom for each call
+const canStartAtom = ActorAtom.can(actor, E.Start); // AsyncResult; Effect guards too
+const canStopAtom = ActorAtom.canSync(actor, E.Stop, { refresh, signal }); // boolean; pure guards
 ```
 
-The actor owns state. Atom writes send events. For an actor that effect-machine spawns, `make`, `lifecycle` and `latestTransition` return the same Atom for each call with one actor; they read shared source Atoms, and each source holds one actor subscription for each registry that mounts it, so render code needs no memo for `make`, `lifecycle` and `latestTransition`. `select` and `can` return a new Atom per call. Selected Atoms publish only when their selected value changes. Capability Atoms publish only when the Boolean answer changes. React uses `useAtomSuspense`. Solid uses `useAtomResource` inside Suspense. Keep exit-animation data in the next or final machine state.
+The actor owns state. Atom writes send events. For an actor that effect-machine spawns, `make`, `field`, `lifecycle`, `latestTransition`, `can` and `canSync` return the same Atom for each call with one actor and equal arguments; they read shared source Atoms, and each source holds one actor subscription for each registry that mounts it, so render code needs no memo for them. `select` returns a new Atom per call. `refresh` is an Atom the guard reads outside the actor; after an abort of `signal` the answer is `false`. Selected Atoms publish only when their selected value changes. Capability Atoms publish only when the Boolean answer changes. React uses `useAtomSuspense`. Solid uses `useAtomResource` inside Suspense. Keep exit-animation data in the next or final machine state.
 
 ## Inspection
 

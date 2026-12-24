@@ -43,6 +43,7 @@
  * @module
  */
 import { Schema } from "effect";
+import { findNotJson } from "./internal/json.js";
 import type { FullStateBrand, FullEventBrand, ReplyTypeBrand } from "./internal/brands.js";
 import { InvalidSchemaError, MissingMatchHandlerError } from "./errors.js";
 
@@ -209,6 +210,14 @@ type SharedFields<D extends Record<string, Schema.Struct.Fields>> = {
     : never;
 };
 
+/** Each state with the shared fields; its own schema of a field wins. */
+export type WithShared<
+  D extends Record<string, Schema.Struct.Fields>,
+  Shared extends Schema.Struct.Fields,
+> = {
+  readonly [K in keyof D]: keyof D[K] extends never ? Shared : Omit<Shared, keyof D[K]> & D[K];
+};
+
 /**
  * Pattern matching cases type
  */
@@ -264,6 +273,11 @@ interface MachineSchemaBase<D extends Record<string, Schema.Struct.Fields>, Bran
     fields?: Pick<SharedFields<D>, Name>,
   ) => S;
 }
+
+const serializableSchemas = new WeakSet<object>();
+
+/** @internal Whether `State.serializable` made this schema. */
+export const isSerializable = (schema: object): boolean => serializableSchemas.has(schema);
 
 const replySchemaRegistry = new WeakMap<object, ReadonlyMap<string, Schema.Decoder<unknown>>>();
 
@@ -436,7 +450,10 @@ const buildMachineSchema = <D extends Record<string, Schema.Struct.Fields>>(
  * Internal helper to create a machine schema (shared by State and Event).
  * Builds the schema object with variants, constructors, $is, and $match.
  */
-const createMachineSchema = <D extends Record<string, Schema.Struct.Fields>>(definition: D) => {
+const createMachineSchema = <D extends Record<string, Schema.Struct.Fields>>(
+  definition: D,
+  toCodec: (schema: Schema.Schema<VariantsUnion<D>>) => object = (schema) => schema,
+) => {
   const { schema, variants, constructors, replySchemas, $is, $match } =
     buildMachineSchema(definition);
   // Union-level with: dispatch to per-variant with based on _tag
@@ -452,7 +469,7 @@ const createMachineSchema = <D extends Record<string, Schema.Struct.Fields>>(def
     return fn(source, partial);
   };
 
-  const machineSchema = Object.assign(Object.create(schema), {
+  const machineSchema = Object.assign(Object.create(toCodec(schema)), {
     variants,
     $is,
     $match,
@@ -492,9 +509,97 @@ const createMachineSchema = <D extends Record<string, Schema.Struct.Fields>>(def
  * Schema.decodeUnknownSync(OrderState)(rawJson)
  * ```
  */
-export const State = <const D extends Record<string, Schema.Struct.Fields>>(
-  definition: D,
-): MachineStateSchema<D> => createMachineSchema(definition) as MachineStateSchema<D>;
+interface MakeState {
+  <const D extends Record<string, Schema.Struct.Fields>>(definition: D): MachineStateSchema<D>;
+  /**
+   * With `shared`, every state has these fields, before its own. A state that declares one of
+   * them again keeps its own schema for it.
+   *
+   * @example
+   * ```ts
+   * const OrderState = State(
+   *   { Editing: {}, Paying: { amount: Schema.Finite } },
+   *   { shared: { orderId: Schema.String } },
+   * )
+   * OrderState.Paying.with(state, { amount: 5 }) // copies `orderId`
+   * ```
+   */
+  <const D extends Record<string, Schema.Struct.Fields>, const Shared extends Schema.Struct.Fields>(
+    definition: D,
+    options: { readonly shared: Shared },
+  ): MachineStateSchema<WithShared<D, Shared>>;
+}
+
+const mergeShared = (
+  definition: Record<string, Schema.Struct.Fields>,
+  options: { readonly shared: Schema.Struct.Fields } | undefined,
+): Record<string, Schema.Struct.Fields> => {
+  if (options === undefined) return definition;
+  const { shared } = options;
+  return Object.fromEntries(
+    Object.entries(definition).map(([tag, fields]) => [tag, { ...shared, ...fields }]),
+  );
+};
+
+/** Fields whose encoded form is not JSON: the property in the error names the problem. */
+type NotJson<Fields extends Schema.Struct.Fields> = {
+  readonly [F in keyof Fields as Fields[F]["Encoded"] extends Schema.Json ? never : F]: {
+    readonly "the encoded form of this field must be JSON": never;
+  };
+};
+
+/**
+ * A state definition whose encoded form is JSON: `Schema.encodeEffect(MyState)` gives a
+ * `Schema.Json`, and decoding it gives the same state.
+ */
+export type SerializableStateSchema<D extends Record<string, Schema.Struct.Fields>> =
+  MachineStateSchema<D> & { readonly Encoded: Schema.Json };
+
+interface MakeSerializableState {
+  <const D extends Record<string, Schema.Struct.Fields>>(
+    definition: D & { readonly [K in keyof D]: NotJson<D[K]> },
+  ): SerializableStateSchema<D>;
+  <const D extends Record<string, Schema.Struct.Fields>, const Shared extends Schema.Struct.Fields>(
+    definition: D & { readonly [K in keyof D]: NotJson<D[K]> },
+    options: { readonly shared: Shared & NotJson<Shared> },
+  ): SerializableStateSchema<WithShared<D, Shared>>;
+}
+
+/**
+ * `State` for a state that leaves the process: a snapshot, a message, a devtool.
+ *
+ * A field must encode to JSON. A field that does not is a type error, and what the types
+ * cannot show (`Schema.Any`, a nested `undefined`) throws here, with its path, and not when a
+ * snapshot is written or read. The encoded form is the one of `State`, except that a number
+ * can be `NaN` or infinite.
+ */
+const serializable = ((
+  definition: Record<string, Schema.Struct.Fields>,
+  options?: { readonly shared: Schema.Struct.Fields },
+) => {
+  const merged = mergeShared(definition, options);
+  for (const [tag, fields] of Object.entries(merged)) {
+    const notJson = findNotJson(Schema.TaggedStruct(tag, fields).ast);
+    if (notJson !== undefined) {
+      throw InvalidSchemaError.make({
+        message: `State.serializable: ${tag}${notJson}, which JSON cannot carry`,
+      });
+    }
+  }
+  const schema = createMachineSchema(merged, Schema.toCodecJson);
+  serializableSchemas.add(schema);
+  return schema;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the overloads give the type
+}) as any as MakeSerializableState;
+
+const makeState = ((
+  definition: Record<string, Schema.Struct.Fields>,
+  options?: { readonly shared: Schema.Struct.Fields },
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the overloads give the type
+) => createMachineSchema(mergeShared(definition, options))) as any as MakeState;
+
+// @effect-diagnostics-next-line missingPipeableSignature:off -- the second argument is options, not data
+export const State = Object.assign(makeState, { serializable });
 
 /**
  * Create a schema-first Event definition.

@@ -21,9 +21,11 @@ import {
   ActorSystemDefault,
   ActorSystemService,
   Event,
+  isExited,
   Machine,
   State,
 } from "../src/index.js";
+import type { ActorLifecycle } from "../src/index.js";
 
 const ChildState = State({ Ready: { value: Schema.String }, Done: {} });
 const ChildEvent = Event({ Finish: {} });
@@ -566,4 +568,120 @@ describe("ActorHost", () => {
       }).pipe(Effect.provide(ActorSystemDefault)),
     );
   }
+
+  describe("onOutput", () => {
+    const hostChild = Effect.fnUntraced(function* (completed: Array<string>) {
+      const Work = State({ Busy: {}, Finished: { total: Schema.String } });
+      const WorkEvent = Event({ End: {}, Crash: {} });
+      const machine = Machine.make({ state: Work, event: WorkEvent, initial: Work.Busy })
+        .on(Work.Busy, WorkEvent.End, () => Work.Finished({ total: "5" }))
+        .on(Work.Busy, WorkEvent.Crash, () => Effect.die("crash"))
+        .final(Work.Finished, ({ state }) => state.total);
+      const host = yield* ActorHost.make({
+        identity: (session: string) => session,
+        spawn: () => Machine.spawn(machine),
+      });
+      const owner = yield* ownerScope;
+      const hosted = yield* host.host("s").pipe(
+        ActorHost.onOutput((total) => Effect.sync(() => completed.push(total))),
+        Scope.provide(owner),
+        Effect.forkScoped,
+      );
+      return { actor: yield* host.acquire("s"), hosted, host, owner, WorkEvent };
+    });
+
+    it.scoped("gives the output one time and keeps the final actor until its scope closes", () =>
+      Effect.gen(function* () {
+        const completed: Array<string> = [];
+        const { actor, host, hosted, owner, WorkEvent } = yield* hostChild(completed);
+        yield* yieldFibers;
+        expect(completed).toEqual([]);
+        yield* actor.call(WorkEvent.End);
+        yield* yieldFibers;
+        expect(completed).toEqual(["5"]);
+        // A reader still finds the actor that ended.
+        expect(hosted.pollUnsafe()).toBeUndefined();
+        expect(yield* host.acquire("s")).toBe(actor);
+        yield* Scope.close(owner, Exit.void);
+        const next = yield* host.acquire("s").pipe(Effect.forkScoped);
+        yield* yieldFibers;
+        expect(next.pollUnsafe()).toBeUndefined();
+        expect(completed).toEqual(["5"]);
+      }),
+    );
+
+    it.scoped("gives nothing for an actor that is stopped", () =>
+      Effect.gen(function* () {
+        const completed: Array<string> = [];
+        const { actor, hosted } = yield* hostChild(completed);
+        yield* actor.stop;
+        yield* yieldFibers;
+        expect(completed).toEqual([]);
+        expect(hosted.pollUnsafe()).toBeUndefined();
+      }),
+    );
+
+    it.scoped("ends with the defect of the actor", () =>
+      Effect.gen(function* () {
+        const completed: Array<string> = [];
+        const { actor, hosted, WorkEvent } = yield* hostChild(completed);
+        yield* actor.send(WorkEvent.Crash);
+        expect(defectOf(yield* Fiber.await(hosted))).toBe("crash");
+        expect(completed).toEqual([]);
+      }),
+    );
+  });
+
+  it.scoped("isExited knows an actor that ended, and gives its output", () =>
+    Effect.gen(function* () {
+      const actor = yield* Machine.spawn(child, { input: { value: "a" } });
+      expect(isExited(actor.client.getLifecycle())).toBe(false);
+      yield* actor.start;
+      expect(isExited(actor.client.getLifecycle())).toBe(false);
+      yield* actor.call(ChildEvent.Finish);
+      yield* actor.awaitExit;
+      const lifecycle = actor.client.getLifecycle();
+      if (!isExited(lifecycle)) return yield* Effect.die("the actor ended");
+      expect(lifecycle._tag).toBe("Final");
+      const stopped = yield* Machine.spawn(child, { input: { value: "b" } });
+      yield* stopped.start;
+      yield* stopped.stop;
+      expect(isExited(stopped.client.getLifecycle())).toBe(true);
+    }),
+  );
 });
+
+export const typeLaws = ({
+  host,
+  lifecycle,
+}: {
+  readonly host: ActorHost.ActorHost<
+    string,
+    { readonly _tag: "Done" },
+    never,
+    number,
+    never,
+    { a: 1 }
+  >;
+  readonly lifecycle: ActorLifecycle<{ readonly _tag: "Done" }, number>;
+}) => {
+  const hosted: Effect.Effect<never, "late", Label | Scope.Scope> = host
+    .host("s", { a: 1 })
+    .pipe(
+      ActorHost.onOutput((output) =>
+        Effect.andThen(
+          Effect.service(Label),
+          Effect.fail("late" as const).pipe(Effect.as(output + 1)),
+        ),
+      ),
+    );
+  // @ts-expect-error -- the output is a number
+  host.host("s", { a: 1 }).pipe(ActorHost.onOutput((output: string) => Effect.succeed(output)));
+  // @ts-expect-error -- an actor that runs has no exit
+  void lifecycle.output;
+  if (isExited(lifecycle) && lifecycle._tag === "Final") {
+    const output: number = lifecycle.output;
+    return { hosted, output };
+  }
+  return { hosted };
+};

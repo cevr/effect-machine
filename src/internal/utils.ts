@@ -97,6 +97,8 @@ type ResultValue<State, Reply> = [Reply] extends [never]
  */
 export const INTERNAL_INIT_EVENT = "$init" as const;
 export const INTERNAL_ENTER_EVENT = "$enter" as const;
+/** The events that carry the result of an `.invoke`. */
+export const INVOKE_EVENT_PREFIX = "$invoke.";
 
 // ============================================================================
 // Runtime Utilities
