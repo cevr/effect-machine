@@ -14,3 +14,5 @@ machine.invoke(State.Applying, applyCard, {
 Before, this took a `.task`, two events and two `.on` handlers, and any code with the actor could send the two events. The handlers get the state at that time, not the state at the entry.
 
 `Machine.outcome(machine, applyCard, Result.succeed(20))` gives the result as an event for `Machine.step`, `Machine.explore` and `Machine.replay`. `Machine.definition` and `Machine.graph` show the results as `outcomes` and `outcome`. `.task` is unchanged.
+
+**Types.** `StateEffectDefinition.method` has the new value `"invoke"`. An exhaustive match on it no longer compiles until it handles that value.
