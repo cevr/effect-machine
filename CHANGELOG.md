@@ -1,5 +1,83 @@
 # effect-machine
 
+## 0.34.0
+
+### Minor Changes
+
+- [#113](https://github.com/cevr/effect-machine/pull/113) [`aa556df`](https://github.com/cevr/effect-machine/commit/aa556dfba985e1724b7bbafca9a393d9c379274d) Thanks [@cevr](https://github.com/cevr)! - `effect-machine/atom` can be used in a render without a memo.
+
+  - `ActorAtom.can` returns the same Atom for equal events. It accepts `{ refresh, signal }`: an Atom that the guard also depends on, and the `AbortSignal` of the owner of the answer.
+  - `ActorAtom.canSync` holds a plain boolean for an event with pure guards.
+  - `ActorAtom.field(actor, "count")` holds one field of the state.
+
+  **Changed behaviour.** An Atom of `can` that is asked for again keeps its answer until the actor changes. Before, each call made a new Atom, so a second render asked the guard again. If a guard reads data outside the actor, pass `refresh`, an Atom that changes with that data; without it, the answer can be old.
+
+  **Types.** The event of `ActorAtom.can(event)(actor)` must have a `_tag`. A generic function with an unconstrained event type no longer compiles: constrain it with `{ readonly _tag: string }`.
+
+- [#113](https://github.com/cevr/effect-machine/pull/113) [`4d33139`](https://github.com/cevr/effect-machine/commit/4d33139fe351efb3b66c2e45e02b354dae554c78) Thanks [@cevr](https://github.com/cevr)! - `ActorHost.onOutput` gives the output of a hosted actor to its owner and keeps the final actor for its readers.
+
+  ```ts
+  host.host(input).pipe(ActorHost.onOutput((output) => self.send(Event.Paid({ output }))));
+  ```
+
+  This replaces `awaitOutput`, `catchTag("ActorStoppedError")` and `Effect.never` in each host. `isExited(lifecycle)` is a type guard for a final, stopped or defected actor.
+
+- [#113](https://github.com/cevr/effect-machine/pull/113) [`d873446`](https://github.com/cevr/effect-machine/commit/d873446f3535b63bae360cb5ca13e58175a10e20) Thanks [@cevr](https://github.com/cevr)! - A state can run a call whose result goes to a state, with no event for the result.
+
+  ```ts
+  machine.invoke(State.Applying, applyCard, {
+    onSuccess: ({ state, value }) => State.Applied.with(state, { balance: value }),
+    onFailure: ({ state, error }) => State.Failed.with(state, { error }),
+  });
+  ```
+
+  Before, this took a `.task`, two events and two `.on` handlers, and any code with the actor could send the two events. The handlers get the state at that time, not the state at the entry.
+
+  `Machine.outcome(machine, applyCard, Result.succeed(20))` gives the result as an event for `Machine.step`, `Machine.explore` and `Machine.replay`. `Machine.definition` and `Machine.graph` show the results as `outcomes` and `outcome`. `.task` is unchanged.
+
+  **Types.** `StateEffectDefinition.method` has the new value `"invoke"`. An exhaustive match on it no longer compiles until it handles that value.
+
+- [#113](https://github.com/cevr/effect-machine/pull/113) [`986048e`](https://github.com/cevr/effect-machine/commit/986048efbb0874a9bb4c67fa33c942472b4a5e32) Thanks [@cevr](https://github.com/cevr)! - `State.serializable` declares a state that can be saved or sent as JSON.
+
+  ```ts
+  const DraftState = State.serializable({
+    Editing: { text: Schema.String, since: Schema.DateFromString },
+  });
+  const DraftText = Schema.fromJsonString(DraftState);
+  ```
+
+  A field that does not encode to JSON does not compile. What an annotation hides from the types throws at the definition. The encoded form is the one of `State`, so old snapshots load; `NaN` and `Infinity` now survive too. `assertLaws` checks each state of such a machine with the new law `persist`. `State` is unchanged.
+
+  **Types.** `State` is no longer accepted where a plain function is asked for. Write `definitions.map((definition) => State(definition))` in place of `definitions.map(State)`.
+
+- [#113](https://github.com/cevr/effect-machine/pull/113) [`5e2cba9`](https://github.com/cevr/effect-machine/commit/5e2cba95698396258d2985b89716f1d578df89d0) Thanks [@cevr](https://github.com/cevr)! - `State` takes the fields that every state has once.
+
+  ```ts
+  const OrderState = State(
+    { Editing: {}, Paying: { amount: Schema.Finite } },
+    { shared: { orderId: Schema.String } },
+  );
+  ```
+
+  This is the same schema as `...shared` in each state: values, constructors and handlers do not change. No state can miss a shared field, and the types are cheaper to check. `State(states)` is unchanged.
+
+### Patch Changes
+
+- [#112](https://github.com/cevr/effect-machine/pull/112) [`0815fb1`](https://github.com/cevr/effect-machine/commit/0815fb19d2622387aaa51d441e4f423624afe620) Thanks [@cevr](https://github.com/cevr)! - An actor does much less work for each event. CPU instructions, against the version before:
+
+  - `actor.send`: 75 to 80% less, with 0, 1 or 8 subscribers and with 40 states
+  - `actor.call`: 65% less
+  - a state with a task: 34% less
+
+  The API is the same. An inspector gets the same events as before, also when it joins while a guard or a handler runs.
+
+  Traces differ when nobody inspects the actor:
+
+  - An event has no `effect-machine.emitWithTimestamp` span. It has no `effect-machine.enterState` and `effect-machine.runSpawnEffects` spans when the new state starts nothing, and no `effect-machine.unhandled` span when no handler takes it and `onUnhandled` is `"ignore"`.
+  - A start has no `effect-machine.resolveActorSystem` or `effect-machine.runtime.create` span, and no `effect-machine.actorSystem.make` span for a system that the spawn makes. The spans below them, such as `effect-machine.runtime.eventLoop`, have the span of the spawn or the start as parent.
+
+  With an inspector, a start has these spans as before. An inspector that joins after the spawn is too late for the spans of that spawn. The spans of your handlers, tasks and spawns stay.
+
 ## 0.33.0
 
 ### Minor Changes
