@@ -109,3 +109,108 @@ Types: 390,115 generated (equal), 31,456,314 in Vitrine (+110). The check for an
 | spawn-start-stop         | 18060 | 18022 |  -0.6% |   +1.2% |
 
 Median of 5 runs; `actor-send-8-subscribers` of 7, because the first 5 gave +2.1%.
+
+# Runtime climb
+
+U8, against U5 (its runtime is equal to U6). Unit: millions of CPU instructions in user mode (`perf stat`), start of bun included. A step stays when it gains over 2% on a case and loses over 1% on none.
+
+## What the profile showed
+
+The five highest self times of each case, before the climb. "Stack" is `new Error`, which each span makes to find its caller.
+
+| Case                     | 1                           | 2                        | 3                       | 4                    | 5                       |
+| ------------------------ | --------------------------- | ------------------------ | ----------------------- | -------------------- | ----------------------- |
+| simulate                 | `completeTransition` 13.7%  | the `simulate` loop 8.0% | new Effect 7.8%         | `completeStep` 6.3%  | `stepImmediate` 5.9%    |
+| actor-send               | `runLoop` 8.7%              | stack 8.6%               | new Effect 4.9%         | clock of a span 4.6% | `BigInt` 3.3%           |
+| actor-call               | `runLoop` 10.4%             | new Effect 6.3%          | stack 6.1%              | build an Effect 3.9% | clock of a span 3.8%    |
+| actor-send-1-subscribers | `runLoop` 8.2%              | stack 7.6%               | new Effect 5.4%         | clock of a span 4.3% | `Context` add 3.1%      |
+| actor-send-8-subscribers | context of a new fiber 7.7% | `runLoop` 7.6%           | stack 6.1%              | new Effect 5.5%      | `Context` add 5.2%      |
+| subscribe-unsubscribe    | `runLoop` 12.9%             | new Effect 9.2%          | context of a fiber 7.2% | build an Effect 4.4% | `subscribeToState` 3.6% |
+| forty-state-send         | stack 9.7%                  | `runLoop` 7.1%           | clock of a span 5.2%    | new Effect 4.9%      | open a span 3.9%        |
+| task-round-trip          | stack 9.8%                  | `runLoop` 7.8%           | clock of a span 5.1%    | open a span 4.2%     | context of a fiber 4.0% |
+| spawn-start-stop         | new Effect 6.2%             | stack 4.6%               | `runLoop` 4.3%          | `Effect.fn` 2.8%     | build an Effect 2.5%    |
+
+Spans and their stacks were 26% of `actor-send` in total. An event opened 3 spans (4 with 40 states, 7 with a task) although nobody inspected the actor. With 8 subscribers, 34% of the time started one fiber for each listener and event.
+
+## Steps
+
+The change is against the step before, on the case that gains most.
+
+| Step | Change                                                                               | Case                     |   Gain | Rounds |
+| ---- | ------------------------------------------------------------------------------------ | ------------------------ | -----: | -----: |
+| 1    | No span for an inspection event that nobody reads                                    | actor-send               | -44.3% |      3 |
+| 2    | An event that nobody inspects has error hooks only, so its transition is synchronous | actor-call               | -18.7% |      3 |
+| 3    | The state ref is written directly, without its write permit                          | actor-send               |  -9.2% |      3 |
+| 4    | A listener reads its buffer without a fiber                                          | actor-send-8-subscribers | -48.5% |      3 |
+| 5    | One `catchCause` around the loop, not one for each event                             | actor-send               |  -6.1% |      3 |
+| 6    | `send` is one `Effect.sync`                                                          | actor-send-1-subscribers | -23.6% |      3 |
+| 7    | `call` without a generator                                                           | actor-call               | -16.3% |      7 |
+| 8    | A state without effects skips `enterState`                                           | forty-state-send         | -48.6% |      7 |
+| 9    | `onStateChange` returns nothing without a store                                      | actor-send               | -14.5% |      7 |
+| 10   | A subscription does not take the replayed state                                      | subscribe-unsubscribe    |  -5.2% |      7 |
+| 11   | No spans for the internal work of a spawn                                            | spawn-start-stop         |  -3.9% |      7 |
+| 12   | `processQueued` is a plain function; only real work makes an Effect                  | actor-send               | -10.9% |     21 |
+| 13   | `call` gets a plain path of its own                                                  | actor-call               |  -8.4% |     21 |
+
+Two copies of one version differ by up to 0.5% with 21 rounds, up to 3% with 7 (`spawn-start-stop`; the others up to 1.5%), and up to about 4% with 3. So the 1% limit is checked on all cases for steps 7, 12 and 13 only (step 7 as the code of step 11 with and without it). Steps 9 to 11 were measured on the cases that they touch. With 3 rounds, steps 1 to 6 and 8 showed losses of up to 5% on single cases, which cannot be told from noise. The result below is what shows that no case lost.
+
+## Result
+
+| Case                     | Before | After | Change |
+| ------------------------ | -----: | ----: | -----: |
+| simulate                 |   6240 |  6238 |  -0.0% |
+| actor-send               |  17199 |  4004 | -76.7% |
+| actor-call               |  10893 |  3813 | -65.0% |
+| actor-send-1-subscribers |  19142 |  4580 | -76.1% |
+| actor-send-8-subscribers |  26754 |  5395 | -79.8% |
+| subscribe-unsubscribe    |   4076 |  3763 |  -7.7% |
+| forty-state-send         |  15980 |  3885 | -75.7% |
+| task-round-trip          |  17360 | 11399 | -34.3% |
+| spawn-start-stop         |  11748 | 11247 |  -4.3% |
+
+Median of 7 rounds. The 2% that U6 cost with 8 subscribers is won back.
+
+Allocations (`bench:allocations`, bytes for each operation):
+
+| Case                     | Before |  After | Change |
+| ------------------------ | -----: | -----: | -----: |
+| simulate                 |    878 |    878 |   0.0% |
+| actor-send               |  22081 |   3875 | -82.5% |
+| actor-call               |  25703 |   6973 | -72.9% |
+| actor-send-1-subscribers |  24519 |   4104 | -83.3% |
+| actor-send-8-subscribers |  41338 |   5366 | -87.0% |
+| subscribe-unsubscribe    |   9355 |   8185 | -12.5% |
+| forty-state-send         |  33759 |   5100 | -84.9% |
+| task-round-trip          |  63003 |  32526 | -48.4% |
+| spawn-start-stop         | 174146 | 156287 | -10.3% |
+
+## Reports for a late inspector
+
+Step 2 asked once for each event whether somebody inspects the actor, so an inspector that joined during an event missed the rest of it. The runtime now asks before each report. Step 11 now applies only when nobody inspects the actor.
+
+Millions of CPU instructions, each case 8 times in a process, median of 9 rounds, concurrent JIT and GC threads off:
+
+| Case                     | Before the climb | After the climb |   Now | Now against before |
+| ------------------------ | ---------------: | --------------: | ----: | -----------------: |
+| simulate                 |             7406 |            7399 |  7341 |              -0.9% |
+| actor-send               |            39268 |            7596 |  7541 |             -80.8% |
+| actor-call               |            13494 |            4362 |  4303 |             -68.1% |
+| actor-send-1-subscribers |            43514 |            8555 |  8534 |             -80.4% |
+| actor-send-8-subscribers |            63205 |            9972 |  9913 |             -84.3% |
+| subscribe-unsubscribe    |             4741 |            4433 |  4539 |              -4.3% |
+| forty-state-send         |            27152 |            5289 |  5417 |             -80.0% |
+| task-round-trip          |            28011 |           16825 | 17090 |             -39.0% |
+| spawn-start-stop         |            17999 |           17310 | 17108 |              -5.0% |
+
+Two copies of the version after the climb differ by at most 0.1% (21 rounds), so the 1.5 to 2.5% more for `subscribe-unsubscribe`, `forty-state-send` and `task-round-trip` is real. For the first two it is a fixed cost of a process, not of an operation: with 4 times the operations it stays at 0.10 to 0.15 thousand million instructions, which is then 1%. From 8 to 32 repeats, `subscribe-unsubscribe` adds 6351 now and 6362 after the climb, and `forty-state-send` 9114 and 9089. It is probably the compiler of the engine; that was not proven.
+
+## Rejected at run time
+
+| Change                                                          | Result                                                   | Reason                                                                                                  |
+| --------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Write `latestTransition` without its permit, like the state ref | 20 tests fail                                            | The tests of subscribe and wait order hold this permit to stop the actor between a write and its notice |
+| Step 13 inside the function of `send`, with a closure           | actor-call -11.5%, actor-send +1.1%                      | Loses over 1%                                                                                           |
+| The same without the closure                                    | actor-call -12.2%, actor-send +1.6%, 8 subscribers +2.7% | Loses over 1%                                                                                           |
+| An index in place of `Array.at(-1)`                             | -1.1% at the best                                        | Under 2%: the climb stops here                                                                          |
+
+The highest costs that are left in `actor-send` are the run loop of `effect` and the Effects it makes.

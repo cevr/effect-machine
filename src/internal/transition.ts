@@ -127,7 +127,7 @@ const runInspectedHandler = <S, E>(
   currentState: S,
   event: E,
   transition: Transition<S, E, never>,
-  onOperation: NonNullable<ProcessEventHooks<S, E>["onOperation"]>,
+  onOperation: EventReports<S, E>["onOperation"],
 ): Effect.Effect<ExecutedTransition<S, E>> =>
   onOperation({
     operation: transition.handler.name || "<inline>",
@@ -155,8 +155,9 @@ const executeTransitionCandidatesImmediate = <
   if (first === undefined) return noTransition(currentState);
   // Most handlers have no guard, so this path makes no closure and no list of evaluations.
   if (first.guard !== undefined) return executeGuarded(currentState, event, candidates, hooks);
-  if (hooks?.onOperation === undefined) return runHandler(currentState, event, first);
-  return runInspectedHandler(currentState, event, first, hooks.onOperation);
+  const reports = hooks?.reports?.();
+  if (reports === undefined) return runHandler(currentState, event, first);
+  return runInspectedHandler(currentState, event, first, reports.onOperation);
 };
 
 const executeGuarded = <S extends { readonly _tag: string }, E extends { readonly _tag: string }>(
@@ -175,14 +176,16 @@ const executeGuarded = <S extends { readonly _tag: string }, E extends { readonl
     transition: Transition<S, E, never> | undefined,
   ): ExecutedTransition<S, E> | Effect.Effect<ExecutedTransition<S, E>> => {
     if (transition === undefined) return noTransition(currentState);
-    if (hooks?.onOperation === undefined) return runHandler(currentState, event, transition);
-    return runInspectedHandler(currentState, event, transition, hooks.onOperation);
+    const reports = hooks?.reports?.();
+    if (reports === undefined) return runHandler(currentState, event, transition);
+    return runInspectedHandler(currentState, event, transition, reports.onOperation);
   };
   const executeResolved = (
     resolved: TransitionResolution<S, E>,
   ): ExecutedTransition<S, E> | Effect.Effect<ExecutedTransition<S, E>> => {
-    if (hooks?.onGuard === undefined) return execute(resolved.transition);
-    return Effect.forEach(resolved.evaluations, hooks.onGuard, { discard: true }).pipe(
+    const reports = hooks?.reports?.();
+    if (reports === undefined) return execute(resolved.transition);
+    return Effect.forEach(resolved.evaluations, reports.onGuard, { discard: true }).pipe(
       Effect.andThen(Effect.suspend(() => toEffect(execute(resolved.transition)))),
     );
   };
@@ -195,20 +198,29 @@ const executeGuarded = <S extends { readonly _tag: string }, E extends { readonl
 // Event Processing Core (shared by actor and entity-machine)
 // ============================================================================
 
+/** What an inspector reads of an event in process. */
+export interface EventReports<S, E> {
+  /** Called after each guard candidate is evaluated. */
+  readonly onGuard: (evaluation: GuardEvaluation<S, E>) => Effect.Effect<void>;
+  /** Called before an accepted transition handler runs. */
+  readonly onOperation: (operation: TransitionOperation<S, E>) => Effect.Effect<void>;
+  /** Called before running spawn effects */
+  readonly onSpawnEffect: (state: S) => Effect.Effect<void>;
+  /** Called after transition completes */
+  readonly onTransition: (from: S, to: S, event: E) => Effect.Effect<void>;
+  /** Called when no handler took the event */
+  readonly onUnhandled: (unhandled: UnhandledEventInfo<S, E>) => Effect.Effect<void>;
+}
+
 /**
  * Optional hooks for event processing inspection/tracing.
  */
 export interface ProcessEventHooks<S, E> {
-  /** Called after each guard candidate is evaluated. */
-  readonly onGuard?: (evaluation: GuardEvaluation<S, E>) => Effect.Effect<void>;
-  /** Called before an accepted transition handler runs. */
-  readonly onOperation?: (operation: TransitionOperation<S, E>) => Effect.Effect<void>;
-  /** Called before running spawn effects */
-  readonly onSpawnEffect?: (state: S) => Effect.Effect<void>;
-  /** Called after transition completes */
-  readonly onTransition?: (from: S, to: S, event: E) => Effect.Effect<void>;
-  /** Called when no handler took the event */
-  readonly onUnhandled?: (unhandled: UnhandledEventInfo<S, E>) => Effect.Effect<void>;
+  /**
+   * The reports to send now, or undefined when nobody reads them. Ask again for each report: an
+   * inspector can join while a guard or a handler of the event runs.
+   */
+  readonly reports?: () => EventReports<S, E> | undefined;
   /** Called when a transition handler or spawn effect fails with a defect */
   readonly onError?: (info: ProcessEventError<S, E>) => Effect.Effect<void>;
   /** Called when a forked spawn fiber defects — signals the runtime to set exitDeferred */
@@ -468,7 +480,8 @@ const applyUnhandled = Effect.fn("effect-machine.unhandled")(function* <
   hooks: ProcessEventHooks<S, E> | undefined,
 ) {
   const { event, reason, state } = unhandled;
-  if (hooks?.onUnhandled !== undefined) yield* hooks.onUnhandled(unhandled);
+  const reports = hooks?.reports?.();
+  if (reports !== undefined) yield* reports.onUnhandled(unhandled);
   if (reason === "rejected" || policy === "ignore") return;
   const tags = { state: state._tag, event: event._tag };
   if (policy === "warn") {
@@ -497,7 +510,7 @@ const reportUnhandled = <
   hooks: ProcessEventHooks<S, E> | undefined,
 ): Effect.Effect<void> | undefined => {
   const policy = machine._onUnhandled;
-  if (policy === "ignore" && hooks?.onUnhandled === undefined) return undefined;
+  if (policy === "ignore" && hooks?.reports?.() === undefined) return undefined;
   // The start of an actor takes an internal event to run the eventless transitions.
   if (event._tag === INTERNAL_INIT_EVENT) return undefined;
   let reason: UnhandledEventInfo<S, E>["reason"] = "rejected";
@@ -542,7 +555,7 @@ const finishStep = <S extends { readonly _tag: string }, E extends { readonly _t
     return Effect.as(report, step);
   }
   // An update inside one state that nobody observes needs nothing more.
-  if (!step.lifecycleRan && hooks?.onTransition === undefined) return step;
+  if (!step.lifecycleRan && hooks?.reports?.() === undefined) return step;
   return applyStep(step, stateScopeRef, hooks);
 };
 
@@ -554,13 +567,14 @@ const applyStep = Effect.fnUntraced(function* <S, E>(
   if (step.lifecycleRan) {
     // Close the old state scope (interrupts spawn fibers), then make a new one.
     yield* Scope.close(stateScopeRef.current, Exit.void);
-    stateScopeRef.current = yield* Scope.make();
+    stateScopeRef.current = Scope.makeUnsafe();
   }
-  const observe = hooks?.onTransition;
-  if (observe !== undefined) {
+  const reports = hooks?.reports?.();
+  if (reports !== undefined) {
     yield* Effect.forEach(
       step.transitions,
-      (transition) => observe(transition.previousState, transition.newState, transition.event),
+      (transition) =>
+        reports.onTransition(transition.previousState, transition.newState, transition.event),
       { discard: true },
     );
   }
@@ -659,6 +673,18 @@ export const runSpawnEffects = Effect.fn("effect-machine.runSpawnEffects")(funct
   }
 });
 
+/** Whether an entry of this state has anything to do: effects to start or a report to send. @internal */
+export const hasEntryWork = <
+  S extends { readonly _tag: string },
+  E extends { readonly _tag: string },
+  R,
+>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  machine: Machine<S, E, R, any, any, any, any>,
+  state: S,
+  hooks: ProcessEventHooks<S, E> | undefined,
+): boolean => entryEffects(machine, state).length > 0 || hooks?.reports?.() !== undefined;
+
 /** @internal */
 export const enterState = Effect.fn("effect-machine.enterState")(function* <
   S extends { readonly _tag: string },
@@ -675,7 +701,8 @@ export const enterState = Effect.fn("effect-machine.enterState")(function* <
   hooks?: ProcessEventHooks<S, E>,
   generation = 0,
 ) {
-  if (hooks?.onSpawnEffect !== undefined) yield* hooks.onSpawnEffect(state);
+  const reports = hooks?.reports?.();
+  if (reports !== undefined) yield* reports.onSpawnEffect(state);
   yield* runSpawnEffects(
     machine,
     state,

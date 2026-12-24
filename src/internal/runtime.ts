@@ -37,7 +37,12 @@ import type { Machine, MachineRef } from "../machine.js";
 import type { ActorRef, ActorSystemService, TransitionInfo } from "../actor.js";
 import { ActorSystem as ActorSystemTag } from "../actor.js";
 import type { ProcessEventHooks, ProcessEventResult } from "./transition.js";
-import { enterState, processEventCoreImmediate, shouldPostpone } from "./transition.js";
+import {
+  enterState,
+  hasEntryWork,
+  processEventCoreImmediate,
+  shouldPostpone,
+} from "./transition.js";
 import { makeEventAdvancement } from "./event-advancement.js";
 import { ActorStoppedError, NoReplyError } from "../errors.js";
 import { INTERNAL_INIT_EVENT, isEffect } from "./utils.js";
@@ -105,6 +110,11 @@ export interface RuntimeCellResources<S, E> {
   readonly listeners: Set<(state: S) => void>;
 }
 
+const toEffect = <A, R>(value: A | Effect.Effect<A, never, R>): Effect.Effect<A, never, R> => {
+  if (isEffect(value)) return value;
+  return Effect.succeed(value);
+};
+
 /** Call a host callback without letting its defect fail the runtime. */
 const callIsolated = <S>(callback: (state: S) => void, state: S): void => {
   // Host callbacks can throw. Each callback must stay isolated from the actor runtime.
@@ -114,6 +124,15 @@ const callIsolated = <S>(callback: (state: S) => void, state: S): void => {
   } catch {
     // Listener defects must not fail the runtime.
   }
+};
+
+/**
+ * Write a ref that only the runtime writes. `SubscriptionRef.set` also takes the write permit of
+ * the ref, which one writer does not need.
+ */
+const writeRef = <A>(ref: SubscriptionRef.SubscriptionRef<A>, value: A): void => {
+  ref.value = value;
+  PubSub.publishUnsafe(ref.pubsub, value);
 };
 
 /** Ring every doorbell in `listeners` after a write of `state`. */
@@ -157,15 +176,12 @@ export const subscribeToState: {
   ): (() => void) => {
     const scope = Scope.makeUnsafe();
     const states = Effect.runSync(Scope.provide(scope)(PubSub.subscribe(stateRef.pubsub)));
-    // The subscription starts with the current state (replay 1); the listener gets later writes.
-    Effect.runSync(PubSub.takeUpTo(states, 1));
     let active = true;
     let draining = false;
-    // An unsubscribed listener's subscription is closed, and a take from it would interrupt.
-    const takePending = (): Array<S> => {
-      if (!active) return [];
-      return Effect.runSync(PubSub.takeUpTo(states, Number.MAX_SAFE_INTEGER));
-    };
+    // This subscription has one reader and no limit, so its buffer can be read without a fiber.
+    // The buffer holds later writes only: the replayed current state is in `replayWindow`. After
+    // an unsubscribe it is empty.
+    const takePending = (): Array<S> => states.subscription.pollUpTo(Number.MAX_SAFE_INTEGER);
     const drain = (): void => {
       if (draining) return;
       draining = true;
@@ -287,7 +303,7 @@ export interface RuntimeHandle<S, E> {
 /** @internal */
 export interface RuntimeLifecycleHooks<S, E> {
   /** Before processEventCore — actor emits @machine.event inspection */
-  readonly onEvent?: (state: S, event: E) => Effect.Effect<void>;
+  readonly onEvent?: (state: S, event: E) => Effect.Effect<void> | void;
   /** After SubscriptionRef.set on transition — actor notifies listeners and saves durability */
   readonly onStateChange?: (
     result: ProcessEventResult<S, E>,
@@ -347,7 +363,7 @@ export interface ProcessQueuedResult<S, E> {
  *
  * @internal
  */
-export const createRuntime = Effect.fn("effect-machine.runtime.create")(function* <
+const allocateRuntime = Effect.fnUntraced(function* <
   S extends { readonly _tag: string },
   E extends { readonly _tag: string },
   R,
@@ -838,6 +854,27 @@ export const createRuntime = Effect.fn("effect-machine.runtime.create")(function
   };
 });
 
+/** `allocateRuntime` with a span when somebody inspects the actor. @internal */
+// @effect-diagnostics-next-line missingPipeableSignature:off -- Internal fixed-arity constructor.
+export const createRuntime = <
+  S extends { readonly _tag: string },
+  E extends { readonly _tag: string },
+  R,
+>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- wide acceptance for Machine type params
+  machine: Machine<S, E, R, any, any, any, any>,
+  system: ActorSystemService,
+  config: RuntimeConfig<S, E>,
+) => {
+  const allocated = allocateRuntime(machine, system, config);
+  if (config.hooks?.reports?.() === undefined) return allocated;
+  return allocateTraced(allocated);
+};
+
+const allocateTraced = Effect.fn("effect-machine.runtime.create")(
+  <A, R>(allocated: Effect.Effect<A, never, R>) => allocated,
+);
+
 /**
  * Build the runtime handle.
  * Shared between initial-final and normal paths.
@@ -864,12 +901,10 @@ const makeHandle = <S extends { readonly _tag: string }, E extends { readonly _t
   };
 
   const send = (event: E) =>
-    Ref.get(stoppedRef).pipe(
-      Effect.flatMap((stopped) => {
-        if (stopped) return Effect.void;
-        return Queue.offer(eventQueue, { _tag: "send", event }).pipe(Effect.asVoid);
-      }),
-    );
+    Effect.sync(() => {
+      // The queue has no limit, so an offer never waits.
+      if (!Ref.getUnsafe(stoppedRef)) Queue.offerUnsafe(eventQueue, { _tag: "send", event });
+    });
 
   return {
     send,
@@ -893,23 +928,15 @@ const makeHandle = <S extends { readonly _tag: string }, E extends { readonly _t
         }),
       ),
     call: (event: E) =>
-      Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          const stopped = yield* Ref.get(stoppedRef);
-          if (stopped) return yield* ActorStoppedError.make({ actorId });
-          const reply = yield* Deferred.make<ProcessEventResult<S, E>, ActorStoppedError>();
-          const settle = (error: ActorStoppedError) =>
-            Deferred.fail(reply, error).pipe(Effect.asVoid);
-          const wait = track(reply, settle);
-          const stoppedAfterTrack = yield* Ref.get(stoppedRef);
-          if (stoppedAfterTrack) {
-            yield* settle(ActorStoppedError.make({ actorId }));
-          } else {
-            yield* Queue.offer(eventQueue, { _tag: "call", event, reply });
-          }
-          return yield* restore(wait);
-        }),
-      ),
+      Effect.uninterruptibleMask((restore) => {
+        if (Ref.getUnsafe(stoppedRef)) return Effect.fail(ActorStoppedError.make({ actorId }));
+        const reply = Deferred.makeUnsafe<ProcessEventResult<S, E>, ActorStoppedError>();
+        const settle = (error: ActorStoppedError) =>
+          Deferred.fail(reply, error).pipe(Effect.asVoid);
+        const wait = track(reply, settle);
+        Queue.offerUnsafe(eventQueue, { _tag: "call", event, reply });
+        return restore(wait);
+      }),
     ask: (event: E) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -994,44 +1021,21 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
   // Event-bearing queue variants (excludes drain sentinel)
   type EventQueued = Exclude<RuntimeQueuedEvent<S, E>, { readonly _tag: "drain" }>;
 
-  const postponeQueued = Effect.fn("effect-machine.runtime.postponeQueued")(function* (
-    currentState: S,
-    queued: EventQueued,
-  ) {
-    const event = queued.event;
-    const postponedResult: ProcessEventResult<S, E> = {
-      newState: currentState,
-      previousState: currentState,
-      transitioned: false,
-      lifecycleRan: false,
-      isFinal: false,
-      hasReply: false,
-      deferReply: false,
-      reply: undefined,
-      postponed: true,
-      transitions: [],
-    };
-
-    let input: EventQueued = queued;
-    if (queued._tag === "call") {
-      yield* Deferred.succeed(queued.reply, postponedResult);
-      input = { _tag: "send", event };
-    } else if (queued._tag === "sendWait") {
-      yield* Deferred.succeed(queued.done, undefined);
-      input = { _tag: "send", event };
-    }
-
-    return {
-      input,
-      value: { shouldStop: false, stateChanged: false, result: postponedResult },
-    };
-  });
-
   /** An owned event whose state entry has ended. Only `send` entries carry an owner. */
   const isStale = (queued: EventQueued): boolean =>
     queued._tag === "send" && queued.owner !== undefined && queued.owner !== stateScopeRef.current;
 
-  const processQueued = Effect.fnUntraced(function* (currentState: S, queued: EventQueued) {
+  interface Processed {
+    readonly shouldStop: boolean;
+    readonly stateChanged: boolean;
+    readonly result: ProcessEventResult<S, E>;
+  }
+
+  // Plain functions up to the first real work: an Effect per event costs more than most handlers.
+  const processQueued = (
+    currentState: S,
+    queued: EventQueued,
+  ): Processed | Effect.Effect<Processed, never, R> => {
     const event = queued.event;
 
     // An event that an ended state entry sent: drop it before any hook sees it. The
@@ -1060,36 +1064,106 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
     }
 
     // Lifecycle: onEvent (actor emits @machine.event)
-    if (lifecycle?.onEvent !== undefined) yield* lifecycle.onEvent(currentState, event);
+    const observed = lifecycle?.onEvent?.(currentState, event);
+    if (!isEffect(observed)) return runQueued(currentState, queued);
+    return Effect.flatMap(observed, () => toEffect(runQueued(currentState, queued)));
+  };
 
+  const runQueued = (
+    currentState: S,
+    queued: EventQueued,
+  ): Processed | Effect.Effect<Processed, never, R> => {
     // Process event through core
     const processing = processEventCoreImmediate(
       machine,
       currentState,
-      event,
+      queued.event,
       stateScopeRef,
       hooks,
     );
-    let result: ProcessEventResult<S, E>;
     if (isEffect(processing)) {
-      result = yield* processing;
-    } else {
-      result = processing;
+      return Effect.flatMap(processing, (result) => toEffect(applyResult(queued, result)));
     }
+    return applyResult(queued, processing);
+  };
 
-    // Update state if transitioned
-    if (result.transitioned) {
-      yield* SubscriptionRef.set(stateRef, result.newState);
-      const latest = result.transitions.at(-1);
-      if (latest !== undefined) {
-        yield* SubscriptionRef.set(latestTransitionRef, {
-          fromState: latest.previousState,
-          toState: latest.newState,
-          event: latest.event,
-        });
+  const writeResult = (result: ProcessEventResult<S, E>): Effect.Effect<void> => {
+    writeRef(stateRef, result.newState);
+    const latest = result.transitions.at(-1);
+    if (latest === undefined) return Effect.void;
+    return SubscriptionRef.set(latestTransitionRef, {
+      fromState: latest.previousState,
+      toState: latest.newState,
+      event: latest.event,
+    });
+  };
+
+  /** Asked after the write: a reader of the state can attach an inspector there. */
+  const hasEntry = (result: ProcessEventResult<S, E>): boolean =>
+    result.lifecycleRan && hasEntryWork(machine, result.newState, hooks);
+
+  // Apart from `applyResult`: with both in one function, `send` costs 1 to 2% more.
+  const applyCall = (
+    queued: Extract<EventQueued, { readonly _tag: "call" }>,
+    result: ProcessEventResult<S, E>,
+  ): Processed | Effect.Effect<Processed, never, R> => {
+    const processed = { shouldStop: false, stateChanged: result.lifecycleRan, result };
+    if (!result.transitioned) {
+      Deferred.doneUnsafe(queued.reply, Exit.succeed(result));
+      return processed;
+    }
+    return Effect.flatMap(writeResult(result), () => {
+      if (hasEntry(result)) return settleWritten(queued, result);
+      notifyStateListeners(listeners, result.newState);
+      const saved = lifecycle?.onStateChange?.(result, queued.event) ?? Effect.void;
+      return Effect.flatMap(saved, () => {
+        Deferred.doneUnsafe(queued.reply, Exit.succeed(result));
+        return Effect.as(lifecycle?.onProcessed?.(result, queued.event) ?? Effect.void, processed);
+      });
+    });
+  };
+
+  const applyResult = (
+    queued: EventQueued,
+    result: ProcessEventResult<S, E>,
+  ): Processed | Effect.Effect<Processed, never, R> => {
+    if (queued._tag === "call" && !result.isFinal) return applyCall(queued, result);
+    if (queued._tag !== "send" || result.isFinal) return settleQueued(queued, result);
+    const processed = { shouldStop: false, stateChanged: result.lifecycleRan, result };
+    if (!result.transitioned) return processed;
+    return Effect.flatMap(writeResult(result), () => {
+      if (hasEntry(result)) return settleWritten(queued, result);
+      notifyStateListeners(listeners, result.newState);
+      const saved = lifecycle?.onStateChange?.(result, queued.event);
+      if (isEffect(saved)) {
+        return Effect.flatMap(saved, () =>
+          Effect.as(lifecycle?.onProcessed?.(result, queued.event) ?? Effect.void, processed),
+        );
       }
+      const published = lifecycle?.onProcessed?.(result, queued.event);
+      if (isEffect(published)) return Effect.as(published, processed);
+      return Effect.succeed(processed);
+    });
+  };
+
+  const settleQueued = (
+    queued: EventQueued,
+    result: ProcessEventResult<S, E>,
+  ): Effect.Effect<Processed, never, R> => {
+    if (!result.transitioned) return settleWritten(queued, result);
+    return Effect.flatMap(writeResult(result), () => settleWritten(queued, result));
+  };
+
+  /** Enter the written state, tell the readers, and answer the request. */
+  const settleWritten = Effect.fnUntraced(function* (
+    queued: EventQueued,
+    result: ProcessEventResult<S, E>,
+  ) {
+    const event = queued.event;
+
+    if (result.transitioned) {
       // A final state owns no effects: the loop stops after this event.
-      if (result.lifecycleRan && !result.isFinal) {
+      if (!result.isFinal && hasEntry(result)) {
         yield* enterState(
           machine,
           result.newState,
@@ -1168,8 +1242,41 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
 
   const initialState = yield* SubscriptionRef.get(stateRef);
   let currentState = initialState;
-  const makePostponeAdvancement = () =>
-    makeEventAdvancement({
+  const makePostponeAdvancement = () => {
+    const postponeQueued = Effect.fn("effect-machine.runtime.postponeQueued")(function* (
+      state: S,
+      queued: EventQueued,
+    ) {
+      const event = queued.event;
+      const postponedResult: ProcessEventResult<S, E> = {
+        newState: state,
+        previousState: state,
+        transitioned: false,
+        lifecycleRan: false,
+        isFinal: false,
+        hasReply: false,
+        deferReply: false,
+        reply: undefined,
+        postponed: true,
+        transitions: [],
+      };
+
+      let input: EventQueued = queued;
+      if (queued._tag === "call") {
+        yield* Deferred.succeed(queued.reply, postponedResult);
+        input = { _tag: "send", event };
+      } else if (queued._tag === "sendWait") {
+        yield* Deferred.succeed(queued.done, undefined);
+        input = { _tag: "send", event };
+      }
+
+      return {
+        input,
+        value: { shouldStop: false, stateChanged: false, result: postponedResult },
+      };
+    });
+
+    return makeEventAdvancement({
       initial: initialState,
       isFinal: (state: S) => machine._isFinal(state._tag),
       // A stale owned event is never postponed: process drops it.
@@ -1177,7 +1284,7 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
         !isStale(queued) && shouldPostpone(machine, state._tag, queued.event._tag),
       postpone: postponeQueued,
       process: (state: S, queued: EventQueued, _draining: boolean) =>
-        processQueued(state, queued).pipe(
+        toEffect(processQueued(state, queued)).pipe(
           Effect.map((processed) => ({
             state: processed.result.newState,
             transitioned: processed.result.transitioned,
@@ -1196,6 +1303,7 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
         return Effect.void;
       },
     });
+  };
   let advancement: ReturnType<typeof makePostponeAdvancement> | undefined;
   if (machine._hasPostponeRules()) {
     advancement = makePostponeAdvancement();
@@ -1237,50 +1345,59 @@ const runtimeEventLoop = Effect.fn("effect-machine.runtime.eventLoop")(function*
       yield* Ref.set(stoppedRef, true);
     });
 
-  while (true) {
-    const queued = yield* Queue.take(eventQueue);
-
-    // Drain: graceful shutdown — process remaining queue then stop
-    if (queued._tag === "drain") {
-      yield* shutdown(RuntimeExit.Stopped);
-      yield* Deferred.succeed(queued.done, undefined);
-      return;
+  /** The event in process. A defect settles its request. */
+  let inProcess: EventQueued | undefined;
+  const stopOnDefect = (cause: Cause.Cause<never>) => {
+    const queued = inProcess;
+    if (queued === undefined) return Effect.failCause(cause);
+    // On defect: settle the current event's Deferred, run shutdown cleanup, then die
+    if (queued._tag === "sendWait") {
+      forkEffect(Deferred.failCause(queued.done, cause));
+    } else if (queued._tag === "ask") {
+      forkEffect(Deferred.die(queued.reply, cause));
+    } else if (queued._tag === "call") {
+      forkEffect(Deferred.failCause(queued.reply, cause));
     }
+    const phase: DefectPhase = "transition";
+    return shutdown(RuntimeExit.Defect(cause, phase)).pipe(Effect.andThen(Effect.failCause(cause)));
+  };
 
-    // queued is narrowed: drain is handled above, so it is always an event-bearing variant here
-    const eventQueued = queued;
-    const catchEventDefect = <A, R1>(effect: Effect.Effect<A, never, R1>) =>
-      effect.pipe(
-        Effect.catchCause((cause) => {
-          // On defect: settle the current event's Deferred, run shutdown cleanup, then die
-          if (queued._tag === "sendWait") {
-            forkEffect(Deferred.failCause(queued.done, cause));
-          } else if (queued._tag === "ask") {
-            forkEffect(Deferred.die(queued.reply, cause));
-          } else if (queued._tag === "call") {
-            forkEffect(Deferred.failCause(queued.reply, cause));
-          }
-          const phase: DefectPhase = "transition";
-          return shutdown(RuntimeExit.Defect(cause, phase)).pipe(
-            Effect.andThen(Effect.failCause(cause)),
-          );
-        }),
-      );
+  const loop = Effect.gen(function* () {
+    while (true) {
+      const queued = yield* Queue.take(eventQueue);
 
-    let stopped: boolean;
-    if (advancement === undefined) {
-      const processed = yield* catchEventDefect(processQueued(currentState, eventQueued));
-      currentState = processed.result.newState;
-      stopped = processed.shouldStop;
-    } else {
-      const advanced = yield* catchEventDefect(advancement.advance(eventQueued));
-      stopped = advanced.stopped;
+      // Drain: graceful shutdown — process remaining queue then stop
+      if (queued._tag === "drain") {
+        yield* shutdown(RuntimeExit.Stopped);
+        yield* Deferred.succeed(queued.done, undefined);
+        return;
+      }
+
+      // queued is narrowed: drain is handled above, so it is always an event-bearing variant here
+      const eventQueued = queued;
+      inProcess = queued;
+
+      let stopped: boolean;
+      if (advancement === undefined) {
+        const processing = processQueued(currentState, eventQueued);
+        let processed: Processed;
+        if (isEffect(processing)) processed = yield* processing;
+        else processed = processing;
+        currentState = processed.result.newState;
+        stopped = processed.shouldStop;
+      } else {
+        const advanced = yield* advancement.advance(eventQueued);
+        stopped = advanced.stopped;
+      }
+
+      inProcess = undefined;
+
+      if (stopped) {
+        const finalState = yield* SubscriptionRef.get(stateRef);
+        yield* shutdown(RuntimeExit.Final(finalState));
+        return;
+      }
     }
-
-    if (stopped) {
-      const finalState = yield* SubscriptionRef.get(stateRef);
-      yield* shutdown(RuntimeExit.Final(finalState));
-      return;
-    }
-  }
+  });
+  yield* Effect.catchCause(loop, stopOnDefect);
 });

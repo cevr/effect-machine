@@ -40,6 +40,7 @@ import type { ProcessEventHooks, ProcessEventResult } from "./internal/transitio
 import {
   ActorInspection,
   emitWithTimestamp,
+  isActive,
   makeInspectionDispatcher,
   makeInspectionHooks,
 } from "./internal/inspection.js";
@@ -546,9 +547,10 @@ const buildActorRefCore = <
     latestTransitionRef,
   } = cell;
   const send = (event: E) =>
-    Effect.gen(function* () {
+    Effect.suspend(() => {
       const runtime = runtimeRef.current;
-      if (runtime !== undefined) yield* runtime.send(event);
+      if (runtime === undefined) return Effect.void;
+      return runtime.send(event);
     });
 
   const stoppedCall = (event: E) =>
@@ -764,15 +766,34 @@ const buildActorRefCore = <
  * Resolve actor system from context, creating an implicit one if none exists.
  * @internal
  */
-const resolveActorSystem = Effect.fn("effect-machine.resolveActorSystem")(function* () {
+const resolveActorSystem = Effect.fnUntraced(function* (isObserved: boolean) {
   const existingSystem = yield* Effect.serviceOption(ActorSystem);
   if (Option.isSome(existingSystem)) {
-    return { system: existingSystem.value, implicitSystemScope: undefined };
+    const system = existingSystem.value;
+    if (isObserved || (systemInspectorsBySystem.get(system)?.size ?? 0) > 0) {
+      return yield* resolveTraced(Effect.succeed({ system, implicitSystemScope: undefined }));
+    }
+    return { system, implicitSystemScope: undefined };
   }
+  if (isObserved) return yield* resolveTraced(makeImplicitSystem(make));
+  return yield* makeImplicitSystem(makeUntraced);
+});
+
+const makeImplicitSystem = Effect.fnUntraced(function* (makeOwned: typeof makeUntraced) {
   const scope = yield* Scope.make();
-  const system = yield* make().pipe(Effect.provideService(Scope.Scope, scope));
+  const system = yield* makeOwned().pipe(Effect.provideService(Scope.Scope, scope));
   return { system, implicitSystemScope: scope as Scope.Closeable | undefined };
 });
+
+/** Spans are costly, so a start has the spans of its internal work only when somebody inspects it. */
+const resolveTraced = Effect.fn("effect-machine.resolveActorSystem")(
+  (
+    resolved: Effect.Effect<{
+      readonly system: ActorSystemService;
+      readonly implicitSystemScope: Scope.Closeable | undefined;
+    }>,
+  ) => resolved,
+);
 
 function activateGeneration<S extends AnyState, O>(
   lifecycle: SubscriptionRef.SubscriptionRef<ActorLifecycle<S, O>>,
@@ -927,12 +948,11 @@ export const createActor = Effect.fn("effect-machine.actor.spawn")(function* <
   yield* Effect.annotateCurrentSpan("effect_machine.actor.id", id);
   yield* Effect.annotateCurrentSpan("effect_machine.actor.initial_state", initial._tag);
 
-  const { system, implicitSystemScope } = yield* resolveActorSystem();
-
   const ambientInspector = Option.getOrUndefined(yield* Effect.serviceOption(InspectorTag)) as
     | InspectorService<S, E>
     | undefined;
   const localInspector = options.inspect ?? ambientInspector;
+  const { system, implicitSystemScope } = yield* resolveActorSystem(localInspector !== undefined);
   const systemInspectors = systemInspectorsBySystem.get(system) ?? new Set<SystemInspector>();
   const inspectorValue = makeInspectionDispatcher(localInspector, systemInspectors);
   // Pin the spawn-time reporters. Restarted generations allocate in the supervisor
@@ -1067,8 +1087,9 @@ export const createActor = Effect.fn("effect-machine.actor.spawn")(function* <
   /** Build lifecycle hooks for a generation */
   const buildRuntimeLifecycle = (runtimeGeneration: number): RuntimeLifecycleHooks<S, E> => {
     let stopEmitted = false;
-    const onEvent: RuntimeLifecycleHooks<S, E>["onEvent"] = (state, event) =>
-      emitWithTimestamp(inspectorValue, (timestamp) => ({
+    const onEvent: RuntimeLifecycleHooks<S, E>["onEvent"] = (state, event) => {
+      if (!isActive(inspectorValue)) return;
+      return emitWithTimestamp(inspectorValue, (timestamp) => ({
         type: "@machine.event",
         actorId: id,
         generation: runtimeGeneration,
@@ -1076,6 +1097,7 @@ export const createActor = Effect.fn("effect-machine.actor.spawn")(function* <
         event,
         timestamp,
       }));
+    };
     const onFinal: RuntimeLifecycleHooks<S, E>["onFinal"] = (state) =>
       Effect.gen(function* () {
         stopEmitted = true;
@@ -1089,22 +1111,23 @@ export const createActor = Effect.fn("effect-machine.actor.spawn")(function* <
       });
     return {
       onEvent,
-      onStateChange: (result, event) =>
-        Effect.gen(function* () {
-          const durability = lifecycle?.durability;
-          if (durability === undefined || !result.transitioned) return;
+      onStateChange: (result, event) => {
+        const durability = lifecycle?.durability;
+        if (durability === undefined || !result.transitioned) return;
+        return Effect.suspend(() => {
           const shouldPersist =
             durability.shouldSave === undefined ||
             durability.shouldSave(result.newState, result.previousState);
-          if (!shouldPersist) return;
-          yield* durability.save({
+          if (!shouldPersist) return Effect.void;
+          return durability.save({
             actorId: id,
             generation: runtimeGeneration,
             previousState: result.previousState,
             nextState: result.newState,
             event,
           });
-        }),
+        });
+      },
       onProcessed: (result, _event) => {
         if (!result.transitioned || transitionsPubSub.subscribers.size === 0) return;
         return Effect.forEach(
@@ -1407,7 +1430,7 @@ const notifySystemListeners = (listeners: Set<SystemEventListener>, event: Syste
   }
 };
 
-const make = Effect.fn("effect-machine.actorSystem.make")(function* () {
+const makeUntraced = Effect.fnUntraced(function* () {
   // MutableHashMap for O(1) spawn/stop/get operations
   const actorsMap = MutableHashMap.empty<string, ActorRef<AnyState, unknown>>();
   const spawnGate = yield* Semaphore.make(1);
@@ -1661,6 +1684,8 @@ const make = Effect.fn("effect-machine.actorSystem.make")(function* () {
   systemInspectorsBySystem.set(system, systemInspectors);
   return system;
 });
+
+const make = Effect.fn("effect-machine.actorSystem.make")(makeUntraced);
 
 /**
  * Create an ActorSystem instance. Must be run in a Scope.

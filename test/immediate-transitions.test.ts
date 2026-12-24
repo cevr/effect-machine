@@ -62,6 +62,29 @@ describe("immediate transitions", () => {
     }).pipe(Effect.provide(ActorSystemDefault));
   });
 
+  it.scopedLive("handles the next event in the state that an eventless transition reached", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make({
+        state: TestState,
+        event: TestEvent,
+        initial: TestState.Idle,
+      })
+        .on(TestState.Idle, TestEvent.Check, ({ event }) =>
+          TestState.Checking({ value: event.value }),
+        )
+        .immediate(TestState.Checking, () => TestState.Accepted)
+        .on(TestState.Accepted, TestEvent.Check, () => TestState.Rejected);
+      const actor = yield* Machine.spawn(machine);
+      yield* actor.start;
+
+      yield* actor.call(TestEvent.Check({ value: 1 }));
+      const next = yield* actor.call(TestEvent.Check({ value: 2 }));
+
+      expect(next.previousState._tag).toBe("Accepted");
+      expect(next.newState._tag).toBe("Rejected");
+    }),
+  );
+
   it.scopedLive("settles guarded eventless transitions before UI observers see state", () => {
     const observed: string[] = [];
     const inspected: AnyInspectionEvent[] = [];
